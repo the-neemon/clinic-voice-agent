@@ -1,45 +1,72 @@
 # Getting to about one second
 
-Today (mocked): caller stops speaking to first agent audio is **p50 1.43 s, p95 1.86 s**.
+In the `tuned` configuration, the time from the caller going quiet to the agent's first audio
+is p50 0.96 s and p95 1.36 s over 90 simulated calls. That already includes the first three
+cuts below. The `baseline` configuration, with the usual defaults, is p50 1.31 s and p95
+1.70 s. The providers are mocked with typical published latencies, so these numbers show
+where the time goes in the pipeline. They say nothing about how fast a given vendor is.
+
+Where the time goes in the baseline (p50, one turn):
 
 ```
-endpoint silence   500 ms   (fixed wait, 1200 ms after a filler)
-STT finalise       120 ms
-LLM first token    350 ms   (p95 ~740)
-first clause        ~100 ms (tokens until a comma or 6 words)
-TTS first audio    200 ms   (p95 ~390)
+endpoint silence + STT finalise    ~630 ms   the agent is waiting to be sure the caller is done
+LLM first token                    ~380 ms
+first clause ready                 ~ 60 ms
+TTS first audio                    ~200 ms
 ```
 
-The biggest item is not a model. It is the silence the endpointer waits for.
+The biggest item is the silence the agent waits through before deciding the caller has
+finished. No model is involved in it.
 
 ## What I would cut, in order
 
-1. **Endpoint silence, 500 to ~250 ms (saves ~250 ms).** Replace the fixed timer with a
-   semantic end-of-turn check: if the partial transcript already looks complete ("11 am
-   please"), end the turn early. If it ends on a filler or a preposition ("at", "ko"), wait
-   longer. This keeps the "hmm" behaviour and removes most of the dead air.
+### 1. Endpoint silence: 500 ms down to 250 ms, with a longer wait only when the sentence sounds unfinished
 
-2. **Start the LLM on the partial transcript (saves ~200 to 300 ms).** Speculatively send
-   the stable partial to the LLM while the endpointer is still waiting. If the final text
-   matches, the first token is already there. If it does not, throw the draft away. Costs
-   some extra tokens.
+Measured saving: about 250 ms (1308 to 1060 ms). After 250 ms of silence, the agent looks at
+how the sentence ended. If it answers what was asked ("tomorrow at 4 pm"), it replies now. If
+it ends on a filler or a connecting word ("umm", "at", "ko", "aur"), it waits about a second.
+Otherwise it waits another 250 ms.
 
-3. **Smaller, closer LLM (saves ~150 ms at p50, more at p95).** A small model on a fast
-   host (Groq, or a local 1 to 3 B model) for slot filling. Keep the reply short and the
-   prompt cached. The p95 here is mostly network tail, so one region close to the caller
-   matters more than raw model speed.
+This has a cost. In the stress call, a 0.4 s pause after "on Thursday" gets taken as the end
+of the turn. The agent recovers because the caller keeps talking before any audio plays, so
+the only loss is one cancelled LLM call. A trained end-of-turn model, for example one that
+listens to the pitch at the end of the phrase, would beat word rules here.
 
-4. **Speak sooner (saves ~100 ms).** Send the first 3 to 4 words to TTS instead of waiting
-   for a clause, and keep a warm TTS connection so there is no setup per turn.
+### 2. Start the LLM during the silence
 
-5. **Filler audio as a last resort.** A pre-recorded "ji" or "okay," played at the
-   endpoint hides the remaining gap. Cheap, but overuse sounds robotic.
+Saves about 90 ms here and more with a slower LLM. After 150 ms with no new words, the agent
+sends the transcript so far to the LLM. If the final transcript matches (over 80% of turns),
+the reply already has a head start. If it does not match, the agent throws the draft away. The
+price is extra requests, about 3.7 per turn in this setup, most of them cancelled early. That
+needs a rate limit with room for it.
 
-Cuts 1 to 4 together bring p50 from ~1.43 s to roughly **0.75 to 0.9 s**, and p95 under about 1.2 s.
+### 3. Start speaking on the first clause
+
+This is already in the baseline. Together with the shorter silence, it is worth about 650 ms
+against the naive setup that waits for the whole reply. Text goes to TTS at the first comma
+or after 4 to 6 words. TTS connections stay warm, so no turn pays for a TLS handshake.
+
+### 4. A faster LLM close to the caller
+
+This is the remaining big lever, worth roughly 200 to 300 ms. Slot filling does not need a
+large model: Groq's Llama 3.1 8B or a 1 to 3 B model hosted in India would do. The p95 is
+mostly network tail, so the region matters as much as the model. Keeping the booking decisions
+in code helps too, because the prompt stays around 200 tokens and the reply is one sentence.
+
+### 5. Cache the predictable lines
+
+The greeting, "which day would you like" and the read-back can be synthesised ahead of time
+for each language, which takes TTS out of those turns completely.
+
+With 1 to 3 in place, the measured p50 is just under one second. Adding 4 should bring p50 to
+about 0.7 to 0.8 s and p95 under about 1.1 s.
 
 ## What I would not cut
 
-- **Barge-in speed** (p50 151 ms). It is already fine, and making it more eager would
-  turn every "hmm" into an interruption.
-- **The filler wait.** Ending the turn on "shaam ko hmm" is worse for the caller than a
-  slower reply.
+The longer wait after "umm" stays. Answering "shaam ko umm..." while the caller is still
+thinking is worse for them than a slower reply.
+
+Backchannel handling stays too. Indian callers say "haan" and "accha" often. Stopping on
+each one would make the agent sound jumpy. The volume drop on voice activity (about 50 ms)
+already makes a real interruption feel immediate. The full stop waits for the first
+recognised word.

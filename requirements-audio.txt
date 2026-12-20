@@ -1,0 +1,2 @@
+# only for `live` and `chat --speak`; needs PortAudio (macOS: brew install portaudio, Ubuntu: apt install libportaudio2)
+sounddevice>=0.4

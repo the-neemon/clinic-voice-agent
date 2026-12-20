@@ -1,1 +1,6 @@
 __pycache__/
+.venv/
+.env
+.pytest_cache/
+results/turns.jsonl
+results/check_tts.wav

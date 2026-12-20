@@ -1,0 +1,32 @@
+"""Events a speech-to-text stream sends to the agent.
+
+The simulated caller and the real Deepgram client both produce exactly these,
+so the turn-taking code cannot tell them apart.
+"""
+from dataclasses import dataclass, field
+
+# (word, start_time, end_time) on the shared clock
+Word = tuple[str, float, float]
+
+
+@dataclass
+class SpeechStarted:
+    """Voice activity began (arrives before any words are recognised)."""
+    t: float
+
+
+@dataclass
+class Words:
+    """Transcript of the current segment so far.
+
+    final=False: interim, may still change. final=True: this segment is fixed.
+    """
+    text: str
+    final: bool
+    words: list[Word] = field(default_factory=list)
+
+
+@dataclass
+class Endpoint:
+    """The recogniser thinks the speaker paused (Deepgram speech_final / UtteranceEnd)."""
+    source: str = "stt"
