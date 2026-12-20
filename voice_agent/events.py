@@ -16,6 +16,12 @@ class SpeechStarted:
 
 
 @dataclass
+class SpeechEnded:
+    """Voice activity stopped (local VAD). Says nothing about whether the turn is over."""
+    t: float
+
+
+@dataclass
 class Words:
     """Transcript of the current segment so far.
 

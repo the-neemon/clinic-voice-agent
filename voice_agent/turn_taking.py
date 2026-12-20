@@ -82,6 +82,11 @@ class TurnConfig:
     speculative: bool = False         # start the LLM before the turn is committed
     spec_after_ms: int = 150          # ...after this much silence
     echo_guard: bool = False          # live mode on speakers
+    interrupt_mode: str = "duck"      # on caller sound while we talk: "duck" (lower volume) or "pause"
+    resume_after_ms: int = 250        # pause mode: resume this long after the sound stops, if no real words came
+    false_interrupt_ms: int = 1500    # pause mode: resume anyway if no words arrive at all (cough, door, noise)
+    filler_after_ms: int | None = None  # play a short "okay," if the caller has waited this long since speaking
+    hedge_ms: int | None = None       # start a backup LLM if the first has sent no token by then
 
     def extra_wait(self, state: str) -> float:
         if not self.adaptive:
@@ -97,6 +102,9 @@ PRESETS = {
     "adaptive": TurnConfig(stt_endpoint_ms=250, adaptive=True),
     "speculative": TurnConfig(stt_endpoint_ms=250, adaptive=True, speculative=True),
     "tuned": TurnConfig(stt_endpoint_ms=250, adaptive=True, speculative=True, first_chunk_words=4),
+    # tail protection: pause instantly on caller sound, filler when slow, hedged LLM
+    "protected": TurnConfig(stt_endpoint_ms=250, adaptive=True, speculative=True, first_chunk_words=4,
+                            interrupt_mode="pause", filler_after_ms=1200, hedge_ms=600),
 }
 
 

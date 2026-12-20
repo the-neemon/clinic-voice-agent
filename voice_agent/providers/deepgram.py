@@ -31,7 +31,7 @@ class DeepgramSTT:
     name = "deepgram"
 
     def __init__(self, endpoint_ms: int, api_key: str | None = None, url: str = STT_URL,
-                 model: str | None = None, language: str | None = None):
+                 model: str | None = None, language: str | None = None, vad_events: bool = True):
         self.key = _key(api_key)
         self.url = url
         self.params = {
@@ -41,7 +41,8 @@ class DeepgramSTT:
             "interim_results": "true",       # partial words, needed for fast barge-in
             "endpointing": endpoint_ms,      # silence before speech_final
             "utterance_end_ms": 1000,        # backup end-of-speech signal in noise
-            "vad_events": "true",            # SpeechStarted, used to duck our audio
+            # SpeechStarted from Deepgram; off when a local VAD already does this job faster
+            "vad_events": "true" if vad_events else "false",
             "smart_format": "true",          # "four pm" -> "4 PM", easier to parse
         }
 

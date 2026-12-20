@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clinic voice agent: live latency</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Sunrise Clinic voice agent</h1>
+  <div id="status" class="pill">not connected</div>
+</header>
+
+<section class="controls">
+  <label>Preset
+    <select id="preset">
+      <option value="protected" selected>protected (pause on sound, filler, hedge)</option>
+      <option value="tuned">tuned</option>
+      <option value="baseline">baseline</option>
+      <option value="naive">naive</option>
+    </select>
+  </label>
+  <label>Speech to text
+    <select id="stt">
+      <option value="browser" selected>Chrome built-in (no key)</option>
+      <option value="deepgram">Deepgram (DEEPGRAM_API_KEY)</option>
+    </select>
+  </label>
+  <label>Recogniser language
+    <select id="lang">
+      <option value="en-IN" selected>English (India)</option>
+      <option value="hi-IN">Hindi</option>
+      <option value="te-IN">Telugu</option>
+    </select>
+  </label>
+  <label class="check"><input type="checkbox" id="headphones"> headphones (fast pause on any sound)</label>
+  <button id="start">Start call</button>
+  <button id="stop" disabled>Hang up</button>
+</section>
+
+<section class="meta" id="meta"></section>
+
+<main>
+  <div class="col">
+    <h2>Turns <span class="hint">time from the caller going quiet to the agent's first audio</span></h2>
+    <div class="legend">
+      <span><i class="wait"></i>waiting for end of turn</span>
+      <span><i class="llm"></i>LLM first token</span>
+      <span><i class="chunk"></i>first speakable chunk</span>
+      <span><i class="tts"></i>TTS first audio</span>
+      <span><i class="filler"></i>filler played</span>
+    </div>
+    <div id="timeline"></div>
+    <h2>Per-stage latency <span class="hint">p50 / p95 in ms, this call</span></h2>
+    <table id="stats"><tbody></tbody></table>
+  </div>
+  <div class="col">
+    <h2>Conversation</h2>
+    <div id="mic"><div id="micbar"></div><span id="vad">quiet</span></div>
+    <div id="interim"></div>
+    <div id="log"></div>
+  </div>
+</main>
+
+<script src="app.js"></script>
+</body>
+</html>

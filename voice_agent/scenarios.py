@@ -63,6 +63,14 @@ SCENARIOS = [
 ]
 
 SCENARIOS.append(Scenario(
+    "en_cough_while_agent_talks",
+    "Caller coughs during the read-back: voice activity but no words. Agent must carry on, not stop.",
+    [Say("dentist on Wednesday at 9:30 am"),
+     Say("<noise:0.3>", after="agent_start", delay=0.8),
+     Say("yes please")],
+    expect_booking=(2, (9, 30)), expect_resume=True))
+
+SCENARIOS.append(Scenario(
     "stress_mid_sentence_pause",
     "Stress test: a 0.4 s pause after a phrase that already sounds complete. "
     "Fast endpointing cuts in here; slower endpointing does not. The call still books correctly.",

@@ -32,12 +32,18 @@ class MockLLM:
         self.lat = Latency(rng)
         self.ttft = _ms("MOCK_LLM_TTFT_MS", 350)
         self.gap = _ms("MOCK_LLM_TOKEN_MS", 25)
+        # hosted LLMs occasionally stall (queueing, rate limits, cold replicas)
+        self.stall_p = float(os.environ.get("MOCK_LLM_STALL_P", 0.04))
+        self.stall = _ms("MOCK_LLM_STALL_MS", 1500)
 
     async def warmup(self) -> None:
         pass
 
     async def stream(self, messages: list[dict], note: str, action: Action):
-        await clock.sleep(self.lat.sample(self.ttft, 0.45))
+        wait = self.lat.sample(self.ttft, 0.45)
+        if self.lat.rng.random() < self.stall_p:
+            wait += self.stall
+        await clock.sleep(wait)
         for word in action.template().split(" "):
             yield word + " "
             await clock.sleep(self.lat.sample(self.gap))

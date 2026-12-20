@@ -16,7 +16,7 @@ from typing import Callable
 from . import clock
 from .chunker import Chunker
 from .dialogue import Action, BookingState, Clinic
-from .events import Endpoint, SpeechStarted, Words
+from .events import Endpoint, SpeechEnded, SpeechStarted, Words
 from .metrics import Metrics
 from .providers.base import BYTES_PER_SECOND
 from .turn_taking import (TurnBuffer, TurnConfig, first_content_index, has_content, is_filler_only,
@@ -88,7 +88,10 @@ class Reply:
         self.spoken_chunks: list[str] = []
         self.current_chunk = ""
         self.started_audio = False
+        self.filler_done = False
         self.interrupted = False
+        self.t_first_token: float | None = None
+        self.t_first_chunk: float | None = None
         self.task = asyncio.create_task(self._run())
         # a done-callback, not `finally`: it also fires if we are cancelled before we ever ran
         self.task.add_done_callback(lambda _: agent.on_reply_finished(self))
@@ -132,7 +135,8 @@ class Reply:
         first = True
         async for tok in self.tokens:
             if first:
-                ag.metrics.record("llm_ttft", clock.now() - self.t_commit)
+                self.t_first_token = clock.now()
+                ag.metrics.record("llm_ttft", self.t_first_token - self.t_commit)
                 first = False
             self.full_text += tok
             for piece in chunker.push(tok):
@@ -147,6 +151,7 @@ class Reply:
             piece, t_ready = item
             t_send = clock.now()
             if first_chunk and self.tokens is not None:
+                self.t_first_chunk = t_ready
                 ag.metrics.record("first_chunk", t_ready - self.t_commit)
             first_audio = True
             async for pcm in ag.tts.stream(piece, self.action.lang):
@@ -158,21 +163,49 @@ class Reply:
             first_chunk = False
         await audio_q.put(None)
 
+    async def _next_audio(self, audio_q: asyncio.Queue):
+        """Next audio item; plays the filler first if the caller has waited too long."""
+        ag = self.agent
+        if (self.started_audio or self.filler_done or ag.cfg.filler_after_ms is None
+                or self.tokens is None or self.speech_end is None):
+            return await audio_q.get()
+        wait = self.speech_end + ag.cfg.filler_after_ms / 1000 - clock.now()
+        try:
+            return await asyncio.wait_for(audio_q.get(), max(0.0, wait) * clock.get_scale())
+        except asyncio.TimeoutError:
+            self.filler_done = True
+            pcm = ag.fillers.get(self.action.lang) or ag.fillers.get("en")
+            if pcm:
+                ag.metrics.count("filler_used")
+                ag.metrics.record("first_sound", clock.now() - self.speech_end)
+                ag.log("agent", f"({ag.filler_text(self.action.lang)}  <- filler while the reply is slow)")
+                ag.emit("filler", text=ag.filler_text(self.action.lang))
+                await ag.sink.play(pcm)
+            return await self._next_audio(audio_q)
+
     async def _play(self, audio_q: asyncio.Queue) -> None:
         ag, played = self.agent, 0.0
-        while (item := await audio_q.get()) is not None:
+        while (item := await self._next_audio(audio_q)) is not None:
             pcm, piece = item
             if pcm is None:
                 self.spoken_chunks.append(piece)
                 self.current_chunk, played = "", 0.0
                 ag.log("agent", piece)
                 continue
+            if played == 0.0:
+                ag.emit("agent_chunk", text=piece)
             if not self.started_audio:
                 self.started_audio = True
+                now = clock.now()
                 if self.speech_end is not None:
-                    e2e = clock.now() - self.speech_end
+                    e2e = now - self.speech_end
                     ag.metrics.record("e2e", e2e)
+                    if not self.filler_done:
+                        ag.metrics.record("first_sound", e2e)
                     ag.log("timing", f"first audio {e2e * 1000:.0f} ms after caller stopped")
+                    ag.emit("turn_timing", speech_end=self.speech_end, commit=self.t_commit,
+                            first_token=self.t_first_token, first_chunk=self.t_first_chunk, first_audio=now,
+                            filler=self.filler_done)
                 ag.agent_started += 1
                 ag.notify()
             await ag.sink.play(pcm)
@@ -203,6 +236,11 @@ class Agent:
         self.commits = 0
         self.turns: list[Turn] = []
         self.on_commit: list[Callable[[str], None]] = []
+        self.on_event: list[Callable[[dict], None]] = []   # UI hooks (web demo)
+        self.fillers: dict[str, bytes] = {}
+        self.resume_task: asyncio.Task | None = None
+        self.content_since_sound = False
+        self.sound_t: float | None = None
         self._cond = asyncio.Condition()
         self._log = log
         self.greet = greet
@@ -212,6 +250,25 @@ class Agent:
     def log(self, who: str, msg: str) -> None:
         if self._log:
             self._log(who, msg)
+
+    def emit(self, event_type: str, /, **data) -> None:
+        for cb in self.on_event:
+            cb({"type": event_type, "t": clock.now() - self.t0, **data})
+
+    FILLERS = {"en": "Okay,", "hi": "जी,", "te": "సరే,"}
+
+    def filler_text(self, lang: str) -> str:
+        return self.FILLERS.get(lang, "Okay,")
+
+    async def _prepare_fillers(self) -> None:
+        """Synthesise the filler words once, so playing one costs no TTS time."""
+        if self.cfg.filler_after_ms is None:
+            return
+        for lang, text in self.FILLERS.items():
+            try:
+                self.fillers[lang] = b"".join([c async for c in self.tts.stream(text, lang)])
+            except Exception:
+                pass  # e.g. an English-only voice: fall back to the English filler
 
     def notify(self) -> None:
         async def _n():
@@ -232,6 +289,7 @@ class Agent:
     # ------------------------------------------------------------------ main loop
     async def run(self) -> None:
         await asyncio.gather(self.llm.warmup(), self.tts.warmup())
+        await self._prepare_fillers()
         if self.greet:
             greeting = Action("greet")
             self.history.append({"role": "assistant", "content": greeting.template()})
@@ -240,7 +298,7 @@ class Agent:
             await self.handle(ev)
         if self.reply:
             await asyncio.gather(self.reply.task, return_exceptions=True)
-        for t in (self.commit_task, self.spec_timer):
+        for t in (self.commit_task, self.spec_timer, self.resume_task):
             if t:
                 t.cancel()
         if self.spec:
@@ -248,10 +306,24 @@ class Agent:
 
     async def handle(self, ev) -> None:
         if isinstance(ev, SpeechStarted):
-            if self.speaking():
-                self.sink.duck()  # lower our voice at once; decide on barge-in when words arrive
-                self.metrics.record("duck", clock.now() - ev.t)
+            self.emit("vad", speaking=True)
+            if self.speaking() and not self.sink.paused and not self.sink.ducked:
+                # react at once, decide on barge-in when words arrive
+                self.content_since_sound = False
+                self.sound_t = ev.t
+                if self.cfg.interrupt_mode == "pause":
+                    self.sink.pause()
+                else:
+                    self.sink.duck()
+                # if no real words ever come (cough, door, background voice), carry on
+                self._schedule_resume(self.cfg.false_interrupt_ms / 1000, "false_interruption_recovered")
+                self.metrics.record("react", clock.now() - ev.t)
             self._cancel_commit()
+        elif isinstance(ev, SpeechEnded):
+            self.emit("vad", speaking=False)
+            if (self.sink.paused or self.sink.ducked) and not has_content(self.buf.text):
+                reason = "resumed_after_backchannel" if self.buf.text else "false_interruption_recovered"
+                self._schedule_resume(self.cfg.resume_after_ms / 1000, reason)
         elif isinstance(ev, Words):
             self._on_words(ev)
         elif isinstance(ev, Endpoint):
@@ -267,7 +339,9 @@ class Agent:
         if self.spec and not self.buf.text.startswith(self.spec.text):
             self._drop_spec()
         self._arm_spec_timer()
+        self.emit("caller_words", text=self.buf.text, final=ev.final)
         if self.speaking() and has_content(self.buf.text):
+            self.content_since_sound = True
             idx = first_content_index([w for w, _, _ in ev.words])
             t_word = ev.words[idx][1] if idx is not None else clock.now()
             self._barge_in(t_word)
@@ -280,8 +354,9 @@ class Agent:
             # "hmm", "haan", "accha" while we talk: a backchannel, keep talking
             self.metrics.count("backchannel_ignored")
             self.log("caller", f"{text}   (backchannel, agent keeps talking)")
+            self.emit("backchannel", text=text)
             self.buf.reset()
-            self.sink.unduck()
+            self._resume("resumed_after_backchannel")
             return
         if is_filler_only(text):
             # caller said only "umm": they are thinking, do not answer yet
@@ -317,7 +392,7 @@ class Agent:
         if self.spec_timer:
             self.spec_timer.cancel()
         self.buf.reset()
-        self.sink.unduck()
+        self._resume(None)
         if self.speaking():
             self._barge_in(clock.now())
         now = clock.now()
@@ -328,8 +403,10 @@ class Agent:
         for cb in self.on_commit:
             cb(text)
         self.log("caller", text)
+        self.emit("caller_turn", text=text)
 
         action = self.state.apply(text)
+        self.emit("action", kind=action.kind, lang=action.lang, data=action.data)
         self.history.append({"role": "user", "content": text})
         turn = Turn(text, action.kind, speech_end, now)
         if self.spec and self.spec.text == text:
@@ -352,10 +429,17 @@ class Agent:
         if r is None or r.done() or r.interrupted:
             return
         r.cancel()
+        if self.sound_t is not None:  # pause mode went silent at the sound, duck mode only now
+            silent_at = self.sink.paused_at if self.sink.paused else clock.now()
+            self.metrics.record("quiet", silent_at - self.sound_t)
+        self.sound_t = None
         self.sink.stop()
+        if self.resume_task:
+            self.resume_task.cancel()
         self.metrics.record("bargein", clock.now() - t_word)
         self.metrics.count("bargein")
         self.log("event", "barge-in: agent stops talking")
+        self.emit("bargein", heard=r.spoken_text())
 
     def on_reply_finished(self, reply: Reply) -> None:
         if reply.interrupted:
@@ -367,6 +451,30 @@ class Agent:
             self.history.append({"role": "assistant", "content": reply.full_text.strip()})
         self.agent_finished += 1
         self.notify()
+
+    # ------------------------------------------------------------------ pause / resume
+    def _schedule_resume(self, after: float, reason: str) -> None:
+        if self.resume_task:
+            self.resume_task.cancel()
+
+        async def later():
+            await clock.sleep(after)
+            if not self.content_since_sound and not has_content(self.buf.text):
+                self._resume(reason)
+
+        self.resume_task = asyncio.create_task(later())
+
+    def _resume(self, reason: str | None) -> None:
+        """Carry on talking after a sound that turned out not to be an interruption."""
+        if self.sink.paused or self.sink.ducked:
+            if reason and self.speaking():
+                self.metrics.count(reason)
+                self.log("event", f"agent resumes ({reason.replace('_', ' ')})")
+                self.emit("resume", reason=reason)
+        if self.sink.paused:
+            self.sink.resume()
+        if self.sink.ducked:
+            self.sink.unduck()
 
     # ------------------------------------------------------------------ speculation
     def _arm_spec_timer(self) -> None:

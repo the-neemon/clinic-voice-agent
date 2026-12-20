@@ -46,7 +46,7 @@ async def cmd_sim(args) -> int:
     for sc in scenarios:
         rng = random.Random(SEED)
         print(f"=== {sc.name}: {sc.description}")
-        res = await run_call(sc, llm=make_llm(args.llm, rng), tts=make_tts(args.tts, rng), sink=NullSink(),
+        res = await run_call(sc, llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics), tts=make_tts(args.tts, rng), sink=NullSink(),
                              cfg=cfg, metrics=metrics, rng=rng, today=TODAY,
                              log=None if args.quiet else _print)
         failed += bool(res.failures)
@@ -72,21 +72,23 @@ async def cmd_bench(args) -> int:
         for rep in range(args.reps):
             for sc in SCENARIOS:
                 rng = random.Random(SEED * 1000 + rep * 100 + SCENARIOS.index(sc))
-                jobs.append(run_call(sc, llm=make_llm(args.llm, rng), tts=make_tts(args.tts, rng),
+                jobs.append(run_call(sc, llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics), tts=make_tts(args.tts, rng),
                                      sink=NullSink(), cfg=cfg, metrics=metrics, rng=rng, today=TODAY))
         t = time.perf_counter()
         results = await asyncio.gather(*jobs)
         passed = sum(not r.failures for r in results)
         s, c = metrics.samples, metrics.counts
         hits, misses = c["spec_hit"], c["spec_miss"]
-        rows.append((preset, percentile(s["e2e"], 50), percentile(s["e2e"], 95), percentile(s["endpoint"], 50),
-                     percentile(s["llm_ttft"], 50), percentile(s["bargein"], 50), c["premature_commit"],
-                     f"{hits}/{hits + misses}" if hits + misses else "-", f"{passed}/{len(results)}"))
+        rows.append((preset, percentile(s["e2e"], 50), percentile(s["e2e"], 95), percentile(s["first_sound"], 95),
+                     percentile(s["endpoint"], 50), percentile(s["llm_ttft"], 50), percentile(s["quiet"], 50),
+                     c["premature_commit"], f"{hits}/{hits + misses}" if hits + misses else "-",
+                     c["filler_used"], c["hedge_fired"], f"{passed}/{len(results)}"))
         print(f"{preset:<12} done: {len(results)} calls in {time.perf_counter() - t:.1f}s wall", flush=True)
         if args.verbose:
             print(metrics.table())
-    head = ["preset", "e2e p50", "e2e p95", "endpoint p50", "llm ttft p50", "barge-in p50",
-            "premature turn ends", "speculation hits", "calls passed"]
+    head = ["preset", "e2e p50", "e2e p95", "first sound p95", "endpoint p50", "llm ttft p50",
+            "silent after interruption p50", "premature turn ends", "speculation hits", "fillers", "hedges",
+            "calls passed"]
     md.append("| " + " | ".join(head) + " |")
     md.append("|" + "---|" * len(head))
     for r in rows:
@@ -108,9 +110,9 @@ async def cmd_chat(args) -> int:
     """Type as the caller. Typing while the agent 'speaks' is a barge-in (or a backchannel)."""
     rng = random.Random(SEED)
     sink = _speaker_or_null(args.speak)
-    cfg = PRESETS[args.preset]
-    agent = Agent(llm=make_llm(args.llm, rng), tts=make_tts(args.tts, rng), sink=sink, cfg=cfg,
-                  today=date.today(), log=lambda who, msg: _print(f"  {who:<7} {msg}"))
+    cfg, metrics = PRESETS[args.preset], Metrics()
+    agent = Agent(llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics), tts=make_tts(args.tts, rng), sink=sink,
+                  cfg=cfg, metrics=metrics, today=date.today(), log=lambda who, msg: _print(f"  {who:<7} {msg}"))
     print("Type what the caller says, Enter to 'speak'. Try typing 'hmm' or 'wait, Tuesday' while the agent "
           "is still talking. Ctrl+D to hang up.\n")
     runner = asyncio.create_task(agent.run())
@@ -147,19 +149,25 @@ def _speaker_or_null(speak: bool):
 async def cmd_live(args) -> int:
     from .audio_io import MicSource, SpeakerSink
     from .providers.deepgram import DeepgramSTT
+    from .vad import tee_with_vad
 
     rng = random.Random(SEED)
     cfg = PRESETS[args.preset]
     cfg.echo_guard = not args.headphones
-    agent = Agent(llm=make_llm(args.llm, rng), tts=make_tts(args.tts, rng), sink=SpeakerSink(), cfg=cfg,
-                  today=date.today(), log=lambda who, msg: _print(f"  {who:<7} {msg}"))
-    stt = DeepgramSTT(cfg.stt_endpoint_ms)
+    metrics = Metrics()
+    agent = Agent(llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics), tts=make_tts(args.tts, rng),
+                  sink=SpeakerSink(), cfg=cfg, metrics=metrics, today=date.today(), log=lambda who, msg: _print(f"  {who:<7} {msg}"))
+    stt = DeepgramSTT(cfg.stt_endpoint_ms, vad_events=not args.headphones)
     mic = MicSource()
     print("Live call. Speak after the greeting. Ctrl+C to hang up."
           + ("" if args.headphones else "  (Speakers: echo guard on. Headphones work better: --headphones)"))
     runner = asyncio.create_task(agent.run())
     try:
-        await stt.run(mic.frames(), agent.events)
+        # local VAD reacts within ~40 ms; Deepgram's own SpeechStarted arrives a network trip later
+        frames = mic.frames()
+        if args.headphones:  # on speakers the VAD would hear the agent's own voice
+            frames = tee_with_vad(frames, agent.events)
+        await stt.run(frames, agent.events)
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:
@@ -244,6 +252,18 @@ async def cmd_check(args) -> int:
 
 
 # --------------------------------------------------------------------------- main
+async def cmd_web(args) -> int:
+    from .web import serve
+
+    # the page picks the preset and STT per call; providers come from flags or .env
+    if args.llm:
+        os.environ["VA_LLM"] = args.llm
+    if args.tts:
+        os.environ["VA_TTS"] = args.tts
+    await serve(port=args.port)
+    return 0
+
+
 def main(argv=None) -> int:
     load_dotenv()
     ap = argparse.ArgumentParser(prog="python -m voice_agent", description=__doc__)
@@ -280,8 +300,14 @@ def main(argv=None) -> int:
     providers(p)
     p.add_argument("--stt", choices=["deepgram"])
 
+    p = sub.add_parser("web", help="browser demo with a live latency timeline")
+    p.add_argument("--llm", choices=LLM_CHOICES, help="default: $VA_LLM or mock")
+    p.add_argument("--tts", choices=TTS_CHOICES, help="default: $VA_TTS or mock")
+    p.add_argument("--port", type=int, default=8765)
+
     args = ap.parse_args(argv)
-    cmd = {"sim": cmd_sim, "bench": cmd_bench, "chat": cmd_chat, "live": cmd_live, "check": cmd_check}[args.cmd]
+    cmd = {"sim": cmd_sim, "bench": cmd_bench, "chat": cmd_chat, "live": cmd_live, "check": cmd_check,
+           "web": cmd_web}[args.cmd]
     try:
         return asyncio.run(cmd(args))
     except ProviderError as e:

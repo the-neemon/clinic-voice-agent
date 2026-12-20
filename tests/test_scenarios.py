@@ -7,7 +7,8 @@ import pytest
 from voice_agent import clock
 from voice_agent.audio_io import NullSink
 from voice_agent.metrics import Metrics
-from voice_agent.providers.mock import MockLLM, MockTTS
+from voice_agent.providers import make_llm
+from voice_agent.providers.mock import MockTTS
 from voice_agent.scenarios import SCENARIOS, TODAY
 from voice_agent.sim import run_call
 from voice_agent.turn_taking import PRESETS
@@ -18,7 +19,7 @@ async def _run_all(preset: str, seeds: range) -> list:
     for seed in seeds:
         for sc in SCENARIOS:
             rng = random.Random(seed)
-            jobs.append(run_call(sc, llm=MockLLM(rng), tts=MockTTS(rng), sink=NullSink(), cfg=PRESETS[preset],
+            jobs.append(run_call(sc, llm=make_llm("mock", rng, PRESETS[preset].hedge_ms), tts=MockTTS(rng), sink=NullSink(), cfg=PRESETS[preset],
                                  metrics=Metrics(), rng=rng, today=TODAY))
     return await asyncio.gather(*jobs)
 

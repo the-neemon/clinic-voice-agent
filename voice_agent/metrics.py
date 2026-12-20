@@ -8,8 +8,10 @@ STAGES = [
     ("llm_ttft", "turn committed -> first LLM token (about 0 when speculation hits)"),
     ("first_chunk", "turn committed -> first text chunk handed to TTS"),
     ("tts_ttfb", "chunk handed to TTS -> first audio bytes"),
-    ("e2e", "caller stops -> agent's first audio plays  (what the caller feels)"),
-    ("duck", "caller starts making sound -> agent volume lowered (voice activity only)"),
+    ("e2e", "caller stops -> first audio of the answer  (what the caller feels)"),
+    ("first_sound", "caller stops -> first agent sound, filler included"),
+    ("react", "caller starts making sound -> agent pauses or ducks (voice activity only)"),
+    ("quiet", "caller starts an interruption -> agent silent (pause mode: on the sound; duck mode: on the words)"),
     ("bargein", "caller's first real word -> agent audio stopped (needs words, not just sound)"),
 ]
 

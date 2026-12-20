@@ -14,10 +14,11 @@ from datetime import date
 
 from . import clock
 from .agent import Agent
-from .events import Endpoint, SpeechStarted, Words
+from .events import Endpoint, SpeechEnded, SpeechStarted, Words
 from .providers.mock import Latency
 
 PAUSE = re.compile(r"<(\d+(?:\.\d+)?)>")
+NOISE = re.compile(r"<noise:(\d+(?:\.\d+)?)>")   # a cough or bang: voice activity, no words
 
 
 class SimSTT:
@@ -27,6 +28,8 @@ class SimSTT:
         self.segment: list[tuple[str, float, float]] = []
         self.timer: asyncio.Task | None = None
         self.last_at = 0.0
+        self.vad_speaking = False
+        self.vad_end: asyncio.Task | None = None
         # one dispatcher, fed in time order, so two events due microseconds apart never swap
         self.outbox: asyncio.Queue = asyncio.Queue()
         self.dispatcher = asyncio.create_task(self._dispatch())
@@ -43,12 +46,25 @@ class SimSTT:
         self.last_at = at
         self.outbox.put_nowait((at, ev))
 
+    VAD_HANGOVER = 0.15  # silence before the VAD says speech ended
+
     def voice_start(self, t: float) -> None:
-        """Caller started a word: voice activity resets the silence timer."""
+        """Caller made a sound: resets the silence timers; VAD fires SpeechStarted if it was quiet."""
         if self.timer and not self.timer.done():
             self.timer.cancel()
-        elif not self.segment:
+        if self.vad_end and not self.vad_end.done():
+            self.vad_end.cancel()
+        if not self.vad_speaking:
+            self.vad_speaking = True
             self._deliver(SpeechStarted(t), self.lat.sample(0.05))   # VAD is fast
+
+    def voice_stop(self, t: float) -> None:
+        async def end():
+            await clock.sleep(self.VAD_HANGOVER)
+            self.vad_speaking = False
+            self._deliver(SpeechEnded(t), self.lat.sample(0.02))
+
+        self.vad_end = asyncio.create_task(end())
 
     def word(self, w: str, start: float, end: float) -> None:
         self.segment.append((w, start, end))
@@ -66,8 +82,9 @@ class SimSTT:
         self._deliver(Endpoint(), finalise)
 
     async def drain(self) -> None:
-        if self.timer:
-            await asyncio.gather(self.timer, return_exceptions=True)
+        for t in (self.timer, self.vad_end):
+            if t:
+                await asyncio.gather(t, return_exceptions=True)
         await self.outbox.join()
 
     def close(self) -> None:
@@ -90,6 +107,7 @@ class Scenario:
     expect_bargeins: int | None = 0      # None: do not check
     expect_backchannels: int = 0
     stress: bool = False                 # premature turn ends are measured, not failed
+    expect_resume: bool = False          # a noise while the agent talks must not end its reply
     taken: set = field(default_factory=set)                     # slots pre-booked for this call
 
 
@@ -121,10 +139,16 @@ class SimCaller:
             if m:
                 await clock.sleep(float(m.group(1)))
                 continue
+            m = NOISE.fullmatch(tok)
             start = clock.now()
             self.stt.voice_start(start)
+            if m:
+                await clock.sleep(float(m.group(1)))
+                self.stt.voice_stop(clock.now())
+                continue
             await clock.sleep((0.16 + 0.02 * len(tok)) * self.rng.uniform(0.8, 1.2))
             self.stt.word(tok, start, clock.now())
+            self.stt.voice_stop(clock.now())
         self.in_utterance = False
 
     async def run(self, steps: list[Say]) -> None:
@@ -180,6 +204,8 @@ async def run_call(scenario: Scenario, *, llm, tts, sink, cfg, metrics, rng: ran
     if scenario.expect_bargeins is not None and n_barge != scenario.expect_bargeins:
         failures.append(f"barge-ins {n_barge} != {scenario.expect_bargeins}")
     n_bc = sum(1 for line in transcript if "(backchannel" in line)
+    if scenario.expect_resume and not any("false interruption recovered" in line for line in transcript):
+        failures.append("agent did not resume after a noise")
     if n_bc < scenario.expect_backchannels:
         failures.append(f"backchannels ignored {n_bc} < {scenario.expect_backchannels}")
     if caller.premature and not scenario.stress:

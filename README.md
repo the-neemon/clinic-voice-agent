@@ -4,7 +4,10 @@ A voice agent loop (streaming speech-to-text, LLM, streaming text-to-speech) tha
 appointments at a made-up clinic, in English and Hindi. Hindi works in Devanagari or
 romanised script and callers can mix languages mid-sentence. Most of the work is in
 turn-taking: the agent stops when the caller interrupts, talks through "hmm" and "haan" and
-waits when the caller trails off on "umm". Every stage is timed with p50 and p95.
+waits when the caller trails off on "umm". It goes quiet within about 60 ms of the caller
+making a sound and resumes if the sound was a cough. A slow LLM is covered by a short
+filler and a hedged backup request. Every stage is timed with p50 and p95. A browser
+demo draws each turn's latency as it happens.
 
 Everything runs on mocks out of the box, with no keys and no installs beyond `httpx`. Real
 providers plug in with your own API keys: Deepgram for STT, any OpenAI-compatible LLM
@@ -21,11 +24,15 @@ pip install -r requirements-dev.txt
 ```
 
 ```bash
-python -m voice_agent sim                 # 9 scripted calls with live transcripts and a latency table
+python -m voice_agent web                 # browser demo at http://localhost:8765 (Chrome, mic)
 ```
 
 ```bash
-python -m voice_agent bench               # 5 configurations x 90 calls, p50/p95 comparison
+python -m voice_agent sim                 # 10 scripted calls with live transcripts and a latency table
+```
+
+```bash
+python -m voice_agent bench               # 6 configurations x 100 calls, p50/p95 comparison
 ```
 
 ```bash
@@ -33,7 +40,7 @@ python -m voice_agent chat                # you type as the caller. Typing while
 ```
 
 ```bash
-pytest -q                                 # 71 tests, about 20 s
+pytest -q                                 # 83 tests, about 25 s
 ```
 
 `sim` runs in real time by default so the timestamps read naturally. Add `--speed 0.25` to
@@ -85,15 +92,38 @@ python -m voice_agent live --llm groq --tts elevenlabs      # microphone in, spe
 guard ignores transcripts that match what the agent is saying, so it does not interrupt
 itself.
 
+## Browser demo
+
+```bash
+python -m voice_agent web                 # mocks; add --llm groq --tts elevenlabs for real ones
+```
+
+Open http://localhost:8765 in Chrome and press Start call. The page sends microphone audio
+to the local server over a WebSocket and plays the agent's audio back. With no keys at all
+it still works: Chrome's own speech recogniser does the STT and the browser speaks the
+mock replies. Pick Deepgram in the page once `DEEPGRAM_API_KEY` is set.
+
+Each turn becomes one bar, measured from the moment the caller went quiet: waiting for the
+end of the turn, the LLM's first token, the first speakable chunk and the TTS's first audio.
+Turns over 1 s are marked red. An orange tick shows where a filler covered a slow reply.
+Barge-ins, backchannels the agent talked through and noises it recovered from appear under
+the turn they happened in. The p50/p95 table under the bars updates during the call.
+
+The server runs WebRTC voice activity detection on the microphone audio. With headphones,
+tick the headphones box and any sound pauses the agent at once. On speakers the microphone
+also hears the agent, so sound alone cannot be trusted. The agent then waits for real words
+and drops any that match its own speech.
+
 ## How it works
 
 ```mermaid
 flowchart LR
-    MIC[caller audio] --> STT[streaming STT]
-    STT -- SpeechStarted --> TT{turn-taking}
+    MIC[caller audio] --> VAD[local VAD]
+    MIC --> STT[streaming STT]
+    VAD -- SpeechStarted / SpeechEnded --> TT{turn-taking}
     STT -- interim / final words --> TT
     STT -- endpoint --> TT
-    TT -- duck volume --> SPK
+    TT -- pause / duck --> SPK
     TT -- barge-in: cancel reply --> R
     TT -- commit turn --> D[booking logic]
     D -- next action --> R
@@ -104,17 +134,18 @@ flowchart LR
     end
 ```
 
-The simulated caller and real Deepgram produce exactly the same three events
-(`SpeechStarted`, `Words`, `Endpoint`), so the turn-taking code is the same in simulation and
-in a live call.
+The simulated caller, the browser and the live microphone all produce the same four events
+(`SpeechStarted`, `SpeechEnded`, `Words`, `Endpoint`), so the turn-taking code is the same in
+simulation and in a live call.
 
 ### Turn-taking
 
 | Situation | What the agent does |
 |---|---|
-| Caller makes any sound while the agent talks | Lowers its volume within about 50 ms (simulated voice-activity delay, no words needed yet). |
+| Caller makes any sound while the agent talks | Pauses within about 60 ms (`protected`), or lowers its volume (the other presets). No words needed yet. |
 | ...and the words are real ("no wait", "Tuesday", "नहीं") | Stops talking and cancels the LLM and TTS calls in flight (barge-in). |
-| ...and the words are only backchannels ("hmm", "okay", "haan", "accha", "जी", Telugu "sare") | Restores the volume and keeps talking. Nothing goes to the LLM. |
+| ...and the words are only backchannels ("hmm", "okay", "haan", "accha", "जी", Telugu "sare") | Resumes where it paused. Nothing goes to the LLM. |
+| ...and no words come at all (a cough, a door, a voice in the room) | Resumes 250 ms after the sound ends, or after 1.5 s at most. |
 | Caller pauses after "umm", "at", "and", "ko", "aur" | Treats the sentence as unfinished and waits about 1.2 s before answering. |
 | Caller pauses after something that answers the question ("tomorrow at 4 pm") | Answers at once. |
 | Caller says only "umm" | Waits. A thinking sound is never a reply. |
@@ -144,41 +175,64 @@ for one, so "I need to do a checkup" is not read as 2 o'clock.
 ## Latency
 
 Medians assumed for the mocked providers: STT finalisation 120 ms, LLM first token 350 ms,
-TTS first audio 200 ms, all with long right tails. These are typical published figures for
-fast hosted providers. I assumed them and did not measure them. Run `check` with real keys
-to get the real numbers for your network.
+TTS first audio 200 ms, all with long right tails. On top of that, 4% of LLM calls stall for
+an extra 1.5 s, the way hosted APIs occasionally do under load. These are typical published
+figures for fast hosted providers. I assumed them and did not measure them. Run `check` with
+real keys to get the real numbers for your network.
 
-### Per stage, `tuned` configuration (90 calls)
+### Per stage, `protected` configuration (200 calls)
 
 | Stage | p50 ms | p95 ms | Measures |
 |---|---|---|---|
-| endpoint | 380 | 503 | caller stops speaking to turn committed (STT silence + finalise + our extra wait) |
-| llm_ttft | 304 | 670 | turn committed to first LLM token |
-| first_chunk | 353 | 758 | turn committed to first text handed to TTS |
-| tts_ttfb | 201 | 399 | text handed to TTS to first audio |
-| **e2e** | **971** | **1355** | **caller stops speaking to agent's first audio** |
-| duck | 52 | 99 | caller starts making sound to agent volume lowered |
-| bargein | 396 | 591 | caller's first real word starts to agent audio stopped |
+| endpoint | 393 | 584 | caller stops speaking to turn committed (STT silence + finalise + our extra wait) |
+| llm_ttft | 306 | 794 | turn committed to first LLM token |
+| first_chunk | 354 | 848 | turn committed to first text handed to TTS |
+| tts_ttfb | 207 | 383 | text handed to TTS to first audio |
+| **e2e** | **980** | **1521** | **caller stops speaking to the answer's first audio** |
+| first sound | 980 | 1205 | caller stops speaking to any agent sound, filler included |
+| quiet | 53 | 101 | caller starts an interruption to agent silent |
+| bargein | 395 | 516 | caller's first real word to the reply cancelled |
 
 ### What each change buys (`python -m voice_agent bench`)
 
-Each row adds one change to the row above it. Repeated runs move by about 10 ms because the
-simulation runs on a real event loop. The raw output is in `results/bench.md`.
+Each row adds one change to the row above it. The simulation runs on a real event loop, so
+p50 moves by about 10 ms and p95 by up to about 50 ms between runs. The raw output is in
+`results/bench.md`.
 
-| Configuration | Change | e2e p50 | e2e p95 | premature turn ends |
-|---|---|---|---|---|
-| naive | 700 ms silence, wait for the full LLM reply before TTS | 1959 | 2399 | 0 |
-| baseline | 500 ms silence, TTS starts on the first clause | 1308 | 1696 | 0 |
-| adaptive | 250 ms silence, then wait longer only if the sentence sounds unfinished | 1060 | 1443 | 10 / 90 calls |
-| speculative | start the LLM during the silence, keep it if the transcript does not change | 968 | 1387 | 10 / 90 calls |
-| tuned | first TTS chunk after 4 words instead of 6 | 963 | 1357 | 10 / 90 calls |
+| Configuration | Change | e2e p50 | e2e p95 | first sound p95 | silent after interruption p50 |
+|---|---|---|---|---|---|
+| naive | 700 ms silence, wait for the full LLM reply before TTS | 1972 | 2611 | 2611 | 425 |
+| baseline | 500 ms silence, TTS starts on the first clause | 1292 | 1982 | 1982 | 412 |
+| adaptive | 250 ms silence, then wait longer only if the sentence sounds unfinished | 1065 | 1751 | 1751 | 405 |
+| speculative | start the LLM during the silence, keep it if the transcript does not change | 1014 | 1707 | 1707 | 403 |
+| tuned | first TTS chunk after 4 words instead of 6 | 983 | 1672 | 1672 | 392 |
+| protected | pause on any sound, filler after 1.2 s, backup LLM after 600 ms | 981 | 1451 | 1205 | 63 |
 
-All 10 premature turn ends come from one deliberate stress call, where the caller pauses for
-0.4 s after "on Thursday". Fast endpointing takes the turn there and slower endpointing
-waits. The agent still recovers. The caller keeps talking within 400 ms, before the reply has
-produced any audio, so the reply is cancelled and the caller hears nothing. The cost is one
-wasted LLM call. Speculation costs requests in the same way: about 3.7 LLM requests per turn,
-most of them cancelled early.
+`protected` leaves the median alone and works on the tail and on interruptions:
+
+- **Pause on sound.** Voice activity fires about 60 ms after the caller starts. Waiting for a
+  recognised word takes about 400 ms. Pausing on the sound makes the agent go quiet six times
+  sooner. If no words follow, it resumes from where it stopped. 20 test calls include a cough
+  during the read-back and all 20 resume.
+- **Filler.** If the answer has not started 1.2 s after the caller stopped, the agent says
+  "Okay," / "जी," / "సరే," from audio made once at start-up. That caps first sound at about
+  1.2 s even when the LLM stalls (first sound p95 was 1205 to 1240 ms in all five repeat
+  runs). It fired in about one turn in five here, because the test calls are built around
+  hard cases and the mocks stall often.
+- **Hedged LLM request.** If the LLM sends nothing in 600 ms, a second provider gets the
+  same request and the first token from either wins. The other request is cancelled. It
+  also fails over at once when the first provider errors. In 200 calls it fired 101 times
+  over 523 turns (speculative requests included) and the backup won 22 times. Over five
+  repeat runs, `protected` lowered e2e p95 by 70 to 150 ms against `tuned`. Part of the
+  hedge's gain is spent on the filler, since the answer waits for "Okay," to finish. With
+  real keys, set `VA_LLM_BACKUP` and `VA_HEDGE_MS`.
+
+All 20 premature turn ends in the last four rows come from one deliberate stress call, where
+the caller pauses for 0.4 s after "on Thursday". Fast endpointing takes the turn there and
+slower endpointing waits. The agent still recovers. The caller keeps talking within 400 ms,
+before the reply has produced any audio, so the reply is cancelled and the caller hears
+nothing. The cost is one wasted LLM call. Speculation costs requests in the same way: about
+3.7 LLM requests per turn, most of them cancelled early.
 
 `LATENCY_NOTE.md` is the one-page note on what to cut first to reach about one second.
 
@@ -189,6 +243,7 @@ most of them cancelled early.
 | en_happy_path | dentist tomorrow 11:30, no surprises |
 | en_barge_in | caller cuts the agent off with the answer |
 | en_backchannels | "mm-hmm" and "okay" during the read-back do not stop the agent |
+| en_cough_while_agent_talks | a cough (sound, no words) during the read-back: the agent must carry on |
 | en_thinking_pause | a 0.9 s pause on "umm" mid-sentence does not end the turn |
 | hi_romanised | Hinglish, a "haan" backchannel, "saadhe chaar baje" |
 | hi_devanagari_barge_in | Devanagari Hindi, interrupts to change the day |
@@ -197,7 +252,7 @@ most of them cancelled early.
 | stress_mid_sentence_pause | the endpointing tradeoff above |
 
 Each call checks the final booking, the number of barge-ins, the backchannels ignored and
-premature turn ends. `pytest` runs all of them under all five configurations with four seeds.
+premature turn ends. `pytest` runs all of them under all six configurations with four seeds.
 The provider tests run the real Groq, Anthropic, ElevenLabs and Deepgram clients against fake
 local servers that speak each vendor's format, so request shapes and stream parsing are
 checked without keys.
@@ -206,17 +261,20 @@ checked without keys.
 
 ```
 voice_agent/
-  agent.py          the loop: events, turn decisions, barge-in, Reply (LLM -> chunker -> TTS -> speaker)
+  agent.py          the loop: events, turn decisions, pause / resume, barge-in, filler,
+                    Reply (LLM -> chunker -> TTS -> speaker)
   turn_taking.py    backchannels, fillers, end-of-sentence rules, configurations
   dialogue.py       slots, calendar, parsing (en / hi / te words), what to say next, LLM prompt
   sim.py            simulated streaming STT and scripted callers
   scenarios.py      the test calls
   chunker.py        splits streaming LLM text for TTS
   metrics.py        p50 / p95
-  audio_io.py       speaker, microphone, silent sink
-  providers/        mock, openai_compat, anthropic_llm, deepgram (STT + TTS), elevenlabs
-  cli.py            sim, bench, chat, live, check
-tests/              71 tests
+  audio_io.py       pausable playback: speaker, microphone, silent sink
+  vad.py            voice activity detection (WebRTC, or energy as a fallback)
+  web.py, web/      browser demo server and page
+  providers/        mock, openai_compat, anthropic_llm, deepgram (STT + TTS), elevenlabs, hedge
+  cli.py            sim, bench, chat, live, check, web
+tests/              83 tests
 results/            bench.md and a sample transcript
 ```
 
@@ -227,8 +285,11 @@ results/            bench.md and a sample transcript
   thing to run with real keys.
 - Backchannel detection is a word list. A real system would also use prosody and the length
   of the sound, since a short "no" and a short "mm" look the same to voice activity detection.
-- Barge-in waits for the first recognised word (about 400 ms). The volume drops in about
-  50 ms, which covers most of that gap. A small on-device keyword spotter could cut it further.
+- On speakers, fast pausing is off because the microphone hears the agent. Browser echo
+  cancellation helps but is not reliable enough to pause on. A model that separates the
+  caller's voice from the agent's would allow it.
+- The filler is one fixed word per language. A real system would vary it so the caller does
+  not hear "Okay," three times in one call.
 - Slot parsing is rule based. An LLM extractor running in parallel would handle free phrasing
   better, at extra cost and latency.
 - Telugu: backchannels and script are recognised and a real LLM replies in Telugu. The mock
