@@ -12,6 +12,7 @@ const STAGE_NAMES = {
 const COUNT_NAMES = {
   bargein: "barge-ins", resumed_after_backchannel: "resumed after backchannel",
   false_interruption_recovered: "resumed after noise", filler_used: "fillers", hedge_fired: "hedged LLM calls",
+  hedge_after_error: "main LLM failed, backup used",
   hedge_won_by_backup: "backup LLM won", spec_hit: "speculation hits", spec_miss: "speculation misses",
   premature_commit: "premature turn ends", provider_error: "provider errors",
 };

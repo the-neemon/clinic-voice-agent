@@ -35,6 +35,8 @@ CALLS = {
     "interrupt": [("I need a skin doctor on Thursday at 3 pm", None), ("no wait, Friday instead", 1.0),
                   ("yes please", None)],
     "backchannel": [("I need a skin doctor on Thursday at 3 pm", None), ("hmm", 1.0), ("yes please", None)],
+    "off_topic": [("I want a dentist tomorrow at eleven thirty", None), ("yes please", None),
+                  ("What is one plus one?", None), ("No, that's it, thank you", None)],
 }
 
 TURNS: list[dict] = []   # the agent's own timing of every turn, to compare with ours

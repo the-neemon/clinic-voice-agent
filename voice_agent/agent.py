@@ -254,6 +254,8 @@ class Agent:
         self.sound_t: float | None = None
         self.false_pauses = 0        # pauses for a sound that had no words in it
         self.commit_held = False     # a sound cancelled the pending end of turn
+        self.caller_speaking = False # according to the local VAD
+        self.answered_until = 0.0    # end of the last word already answered
         self._cond = asyncio.Condition()
         self._log = log
         self.greet = greet
@@ -322,6 +324,7 @@ class Agent:
     async def handle(self, ev) -> None:
         if isinstance(ev, SpeechStarted):
             self.emit("vad", speaking=True)
+            self.caller_speaking = True
             # On speakers the mic hears our own voice, so there only words can interrupt.
             if (self.speaking() and not self.cfg.echo_guard
                     and not self.sink.paused and not self.sink.ducked):
@@ -339,6 +342,7 @@ class Agent:
             self._cancel_commit()
         elif isinstance(ev, SpeechEnded):
             self.emit("vad", speaking=False)
+            self.caller_speaking = False
             if self.commit_held and self.commit_task is None:
                 # the sound stopped us from answering: answer after all if no words follow
                 self.commit_task = asyncio.create_task(self._commit_after(self.cfg.sound_without_words_ms / 1000))
@@ -349,9 +353,15 @@ class Agent:
         elif isinstance(ev, Words):
             self._on_words(ev)
         elif isinstance(ev, Endpoint):
-            self._on_endpoint()
+            self._on_endpoint(ev)
 
     def _on_words(self, ev: Words) -> None:
+        if any(start < self.answered_until for _, start, _ in ev.words):
+            # the final version of words we have already answered: keep only what is new
+            new = [w for w in ev.words if w[1] >= self.answered_until]
+            if not new:
+                return
+            ev = Words(" ".join(w for w, _, _ in new), ev.final, new)
         if self.cfg.echo_guard and self.speaking():
             # one interim word that we are saying is most likely our own: wait for more words
             if looks_like_echo(ev.text, self.reply.full_text, min_words=2 if ev.final else 1):
@@ -371,7 +381,7 @@ class Agent:
             t_word = ev.words[idx][1] if idx is not None else clock.now()
             self._barge_in(t_word)
 
-    def _on_endpoint(self) -> None:
+    def _on_endpoint(self, ev: Endpoint) -> None:
         text = self.buf.text
         if not text or self.commit_task is not None:
             return
@@ -391,6 +401,9 @@ class Agent:
         extra = self.cfg.extra_wait(state)
         if state == "incomplete":
             self.metrics.count("held_for_more_speech")
+        if ev.source not in ("browser", "enter") and (self.caller_speaking or self.buf.interim):
+            # this is the end of earlier words, and the caller is already saying more
+            extra = max(extra, self.cfg.more_words_ms / 1000)
         if extra <= 0:
             self._commit()
             return
@@ -423,6 +436,7 @@ class Agent:
         now = clock.now()
         speech_end = self.last_word_end
         if speech_end is not None:
+            self.answered_until = speech_end
             self.metrics.record("endpoint", now - speech_end)
         for cb in self.on_commit:
             cb(text)
@@ -433,7 +447,10 @@ class Agent:
         self.emit("action", kind=action.kind, lang=action.lang, data=action.data)
         self.history.append({"role": "user", "content": text})
         turn = Turn(text, action.kind, speech_end, now)
-        if self.spec and self.spec.text == text:
+        if action.fixed:
+            self._drop_spec()
+            tokens = None
+        elif self.spec and self.spec.text == text:
             tokens, turn.spec = self.spec.adopt(), "hit"
             self.metrics.count("spec_hit")
             self.spec = None
@@ -519,6 +536,8 @@ class Agent:
             return
         self._drop_spec()
         action, note = self.state.preview(text)
+        if action.fixed:
+            return
         messages = self.history + [{"role": "user", "content": text}]
         self.spec = Speculation(self.llm, messages, note, action, text)
         self.metrics.count("spec_started")

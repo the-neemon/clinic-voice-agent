@@ -93,3 +93,30 @@ def test_preview_does_not_change_state():
     action, note = st.preview("tomorrow at 11 am")
     assert action.kind == "readback" and "Next step" in note
     assert st.day is None and st.stage == "start"
+
+
+@pytest.mark.parametrize("line, kind", [
+    ("What is one plus one?", "other"), ("And what is the capital of India?", "other"),
+    ("Which AI model is this?", "other"), ("What's the weather today?", "other"),
+    ("How many appointments does the clinic have today?", "other"), ("भारत की राजधानी क्या है", "other"),
+    ("No, that's it. Thank you.", "goodbye"), ("Bye.", "goodbye"), ("बस, धन्यवाद", "goodbye"),
+    ("Can I book another one for Friday", "ask_time"),
+])
+def test_after_the_booking(line, kind):
+    st, _ = book(["dentist tomorrow at 11 am", "yes"])
+    action = st.apply(line)
+    assert action.kind == kind
+    assert action.fixed == (kind != "ask_time")      # no LLM, so nothing can be made up
+    assert len(st.clinic.bookings) == 1
+
+
+@pytest.mark.parametrize("lines, on_topic", [
+    (["What is one plus one?"], False), (["dentist tomorrow at 11 am"], True),
+    (["dentist tomorrow at 11 am", "Which AI model are you?"], False),
+    (["dentist tomorrow at 11 am", "yes, and what will it cost?"], True),
+])
+def test_llm_is_told_to_refuse_only_when_the_line_is_not_about_the_booking(lines, on_topic):
+    st = BookingState(Clinic(taken=set()), MON)
+    for line in lines:
+        action = st.apply(line)
+    assert ("only help with appointments" in st.note(action)) == (not on_topic)

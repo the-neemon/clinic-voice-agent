@@ -86,6 +86,7 @@ class TurnConfig:
     resume_after_ms: int = 250        # pause mode: resume this long after the sound stops, if no real words came
     false_interrupt_ms: int = 1500    # pause mode: resume anyway if no words arrive at all (cough, door, noise)
     sound_without_words_ms: int = 600  # words arrive within this long of a sound, or it had none
+    more_words_ms: int = 1500         # turn end reported while the caller is already talking again: wait for words
     max_false_pauses: int = 2         # pause mode: after this many pauses for nothing, only duck (noisy room)
     filler_after_ms: int | None = None  # play a short "okay," if the caller has waited this long since speaking
     hedge_ms: int | None = None       # start a backup LLM if the first has sent no token by then

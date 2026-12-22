@@ -40,7 +40,7 @@ python -m voice_agent chat                # you type as the caller. Typing while
 ```
 
 ```bash
-pytest -q                                 # 103 tests, about 50 s
+pytest -q                                 # 119 tests, about 50 s
 ```
 
 `sim` runs in real time by default so the timestamps read naturally. Add `--speed 0.25` to
@@ -174,6 +174,12 @@ means a faster first token. The LLM also cannot book a slot that does not exist.
 uses fixed templates for the same decisions, so the whole call runs without an API. If a real
 LLM fails or returns nothing, the agent says the template for that step and the call goes on.
 
+The agent only books appointments. After a booking, an unrelated question gets a fixed answer
+with no LLM call. Earlier in the call the code checks whether the caller's line had anything
+to do with the booking. If it did not, the prompt for that turn tells the LLM to refuse and
+repeat its question. The prompt also says it has no prices or patient data, since in a test
+call it made up a fee.
+
 The parser handles "tomorrow", "kal", "कल", "मंगलवार", "11:30", "eleven thirty in the
 morning", "4 baje", "shaam ko saadhe chaar baje" (4:30 PM), "सुबह दस बजे" and "the second
 one" for an offered slot. A bare number only counts as a time when the agent has just asked
@@ -206,6 +212,11 @@ free-tier limit was hit and the agent used its prepared line.
 
 The agent's own figures, also shown in the browser, read about 200 ms lower than the caller's.
 Deepgram places the end of a word slightly after the voice stops.
+
+### A person on the microphone
+
+One call through Chrome with headphones, real Deepgram, Groq (`gpt-oss-120b`) and ElevenLabs:
+p50 1013 ms and p95 1773 ms over 13 answers. These are the agent's own figures.
 
 ### Background noise
 
@@ -332,14 +343,14 @@ voice_agent/
   providers/        mock, openai_compat, anthropic_llm, deepgram (STT + TTS), elevenlabs, hedge
   cli.py            sim, bench, chat, live, check, web
 scripts/            real_call.py: spoken calls against real providers, timed by the caller
-tests/              103 tests
+tests/              119 tests
 results/            bench.md and a sample transcript
 ```
 
 ## Limits and next steps
 
 - The timed calls used synthesised callers and synthetic noise. I have not measured phone
-  audio. Other people talking near the microphone still count as speech.
+  audio. Only one timed call so far used a real voice. Other people talking near the microphone still count as speech.
 - Chrome's recogniser gives no word times, so the browser demo takes the end of speech from
   voice activity on the microphone. Barge-in times in that mode still start when the text
   arrives, so they look shorter than they are.

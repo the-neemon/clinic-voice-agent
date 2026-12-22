@@ -51,6 +51,8 @@ YES = {"yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "correct", "right"
        "avunu", "sare", "అవును", "సరే"}
 NO = {"no", "nope", "not", "wait", "change", "nahi", "nahin", "na", "ruko", "rukiye", "नहीं", "नही",
       "ना", "रुकिए", "vaddu", "kaadu", "వద్దు", "కాదు"}
+BYE = {"bye", "goodbye", "thanks", "thank", "nothing", "done", "dhanyavaad", "shukriya", "धन्यवाद", "शुक्रिया", "बस", "बाय"}
+ANOTHER = {"another", "book", "aur", "और"}
 
 DEPARTMENTS = {
     "Dental": ({"dentist", "dental", "tooth", "teeth", "daant", "दांत", "दाँत"}, "Dr. Rao"),
@@ -212,6 +214,11 @@ class Action:
     lang: str = "en"
     data: dict = field(default_factory=dict)
 
+    @property
+    def fixed(self) -> bool:
+        """Said word for word, without the LLM: the booking is over, so there is nothing to phrase."""
+        return self.kind in ("other", "goodbye")
+
     def instruction(self) -> str:
         d = self.data
         return {
@@ -225,7 +232,8 @@ class Action:
                          f"at {d.get('time')}. Ask them to confirm."),
             "ask_change": "Say no problem and ask what they would like to change.",
             "booked": (f"Confirm it is booked: {d.get('doctor')} on {d.get('day')} at {d.get('time')}. "
-                       f"Reference {d.get('ref')}. Ask if there is anything else."),
+                       f"Give the reference {d.get('ref')}. Ask if there is anything else."),
+            "other": "Say you can only help with booking appointments.",
             "goodbye": "Thank them for calling and say goodbye.",
         }[self.kind]
 
@@ -242,6 +250,7 @@ class Action:
                 "readback": f"तो {d.get('day')} को {d.get('time')}, {d.get('doctor')} के साथ. कन्फ़र्म कर दूँ?",
                 "ask_change": "कोई बात नहीं. क्या बदलना है?",
                 "booked": f"हो गया. {d.get('day')} को {d.get('time')} {d.get('doctor')} के साथ बुक है. रेफ़रेंस {d.get('ref')} है.",
+                "other": "माफ़ कीजिए, मैं सिर्फ़ अपॉइंटमेंट बुक करने में मदद कर सकती हूँ. क्या आपको एक और अपॉइंटमेंट चाहिए?",
                 "goodbye": "फ़ोन करने के लिए धन्यवाद. अपना ख़याल रखिए.",
             }[self.kind]
         return {
@@ -252,17 +261,27 @@ class Action:
             "readback": f"So that's {d.get('dept')} with {d.get('doctor')} on {d.get('day')} at {d.get('time')}. Shall I confirm?",
             "ask_change": "No problem. What would you like to change?",
             "booked": f"Done. You're booked with {d.get('doctor')} on {d.get('day')} at {d.get('time')}. Your reference is {d.get('ref')}.",
+            "other": "Sorry, I can only help with booking appointments. Would you like to book another one?",
             "goodbye": "Thank you for calling Sunrise Clinic. Take care.",
         }[self.kind]
 
 
-SYSTEM_PROMPT = """You are the phone receptionist at Sunrise Clinic, speaking on a live voice call.
+SYSTEM_PROMPT = f"""You are the phone receptionist at Sunrise Clinic, speaking on a live voice call.
 Your words are converted to speech, so:
 - Say one or two short sentences. Never use lists, markdown, emojis or brackets.
 - Write times and dates the way you would say them.
 - Reply in the caller's language. Hindi: write in Devanagari. Telugu: write in Telugu script.
-- Do exactly what "Next step" says. Never invent times, doctors or bookings; only use the details given.
+- Do exactly what "Next step" says and include every detail in it. Never invent times, doctors or bookings.
+- You have no information about prices, other patients or staff. If asked, say so and never guess.
+- The departments are {", ".join(DEPARTMENTS)}. If the caller wants another kind of doctor, say the clinic
+  does not have one.
 - If the caller interrupted you earlier, do not repeat what you already said unless it is needed."""
+
+
+OFF_TOPIC = """
+The caller's last message gave no booking details. If it was a question about anything other than booking
+(general knowledge, sums, weather, what you are or which AI model you use), do not answer it, even if you
+know the answer: say you can only help with appointments, then do the next step."""
 
 
 class BookingState:
@@ -274,8 +293,9 @@ class BookingState:
         self.dept: str | None = None
         self.day: date | None = None
         self.slot: tuple[int, int] | None = None
-        self.stage = "start"           # start | collecting | confirming | booked | done
+        self.stage = "start"           # start | collecting | confirming | booked
         self.last_kind = "greet"
+        self.on_topic = True           # did the last line say something about the booking?
         self.booking: dict | None = None
         self.offered: list[tuple[date, tuple[int, int]]] = []
 
@@ -310,7 +330,8 @@ class BookingState:
         known = ", ".join(f"{k}={v}" for k, v in [
             ("department", self.dept), ("day", self.day and fmt_day(self.day, "en")),
             ("time", self.slot and fmt_time(self.slot, "en"))] if v) or "nothing yet"
-        return f"\n\nCaller's language: {lang_name}.\nKnown so far: {known}.\nNext step: {action.instruction()}"
+        return f"\n\nCaller's language: {lang_name}.\nKnown so far: {known}.\nNext step: {action.instruction()}" + (
+            "" if self.on_topic else OFF_TOPIC)
 
     # ---- internals
     def _act(self, kind: str, **data) -> Action:
@@ -318,9 +339,14 @@ class BookingState:
 
     def _step(self, text: str) -> Action:
         self.lang = detect_lang(text, self.lang)
-        if self.stage in ("booked", "done"):
-            self.stage = "done"
-            return self._act("goodbye")
+        self.on_topic = True
+        if self.stage == "booked":
+            words = set(tokens(text))
+            wants_more = words & ANOTHER or (self.last_kind == "other" and yes_no(text) == "yes")
+            if not wants_more:
+                over = words & BYE or yes_no(text) == "no"
+                return self._act("goodbye" if over else "other")
+            self.dept = self.day = self.slot = None
 
         answer = yes_no(text) if self.stage == "confirming" else None
         day = parse_day(text, self.today)
@@ -332,6 +358,7 @@ class BookingState:
             if pick is not None:
                 day, slot = self.offered[pick]
         changed = bool(day or slot or dept)
+        self.on_topic = changed or answer is not None
         if dept:
             self.dept = dept
         if day:

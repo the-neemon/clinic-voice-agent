@@ -6,6 +6,7 @@ cancelled. If the primary fails outright, the backup starts at once. Typical
 setup: Groq as primary, Gemini as backup (VA_LLM_BACKUP=gemini, VA_HEDGE_MS=600).
 """
 import asyncio
+import logging
 
 from .. import clock
 from ..dialogue import Action
@@ -36,6 +37,7 @@ class HedgedLLM:
                     await q.put((tag, tok))
                 await q.put((tag, _DONE))
             except Exception as e:  # reported through the queue, handled below
+                logging.warning("%s LLM failed: %s", tag, str(e)[:300])
                 await q.put((tag, e))
 
         def start(tag, llm):

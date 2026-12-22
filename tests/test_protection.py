@@ -346,6 +346,50 @@ def test_a_noise_after_the_turn_does_not_lose_the_answer(fast_clock):
     assert asyncio.run(go())
 
 
+def _turns(events) -> list[str]:
+    """Play (seconds, event type, text, start, end) to an agent and return the turns it answered."""
+    async def go():
+        turns = []
+        agent = Agent(llm=FakeLLM("ok", 0), tts=MockTTS(random.Random(16)), sink=NullSink(),
+                      cfg=PRESETS["protected"], greet=False)
+        agent.on_commit.append(turns.append)
+        run = asyncio.create_task(agent.run())
+        while not agent.fillers:                         # warmed up
+            await asyncio.sleep(0.005)
+        t0 = clock.now()
+        for at, ev in events:
+            await clock.sleep(max(0, t0 + at - clock.now()))
+            if isinstance(ev, Words):
+                ev = Words(ev.text, ev.final, [(w, t0 + a, t0 + b) for w, a, b in ev.words])
+            await agent.events.put(ev)
+        await clock.sleep(3)
+        await agent.events.put(None)
+        await run
+        return turns
+    return asyncio.run(go())
+
+
+FIRST, LATER = [("Can", 0.0, 0.2), ("you", 0.2, 0.4)], [("help", 1.2, 1.5), ("me?", 1.5, 1.7)]
+
+
+def test_late_turn_end_does_not_cut_off_a_caller_who_went_on(fast_clock):
+    # as recorded from Deepgram: the end of the first words arrives while the caller says the next ones
+    assert _turns([
+        (0.0, SpeechStarted(0)), (0.6, SpeechEnded(0)), (1.2, SpeechStarted(0)),
+        (1.3, Words("Can you", True, FIRST)), (1.3, Endpoint(source="vad")),
+        (1.6, Words("help", False, LATER[:1])), (1.65, Endpoint(source="utterance_end")),
+        (1.9, SpeechEnded(0)), (2.2, Words("help me?", True, LATER)), (2.2, Endpoint(source="vad")),
+    ]) == ["Can you help me?"]
+
+
+def test_final_version_of_answered_words_is_not_a_new_turn(fast_clock):
+    assert _turns([
+        (0.6, Words("Can you", True, FIRST)), (1.6, Words("help me", False, LATER)),
+        (1.7, Endpoint(source="vad")),                   # the final words come very late, after the answer
+        (4.0, Words("help me?", True, LATER)), (4.0, Endpoint(source="vad")),
+    ]) == ["Can you help me"]
+
+
 # ------------------------------------------------------------------ web calls
 
 
