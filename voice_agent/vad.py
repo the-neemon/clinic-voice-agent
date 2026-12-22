@@ -80,6 +80,7 @@ class VoiceActivity:
         self.run_speech = 0
         self.run_silence = 0
         self.buf = b""
+        self.last_voice_t: float | None = None  # end of the last frame that was part of speech
 
     def feed(self, pcm: bytes, now: float | None = None) -> list:
         """Feed any amount of audio. Returns the events it completes, timed on the shared clock."""
@@ -99,6 +100,8 @@ class VoiceActivity:
                 if not self.speaking and self.run_speech >= self.start_frames:
                     self.speaking = True
                     events.append(SpeechStarted(t - self.start_frames * FRAME_MS / 1000))
+                if self.speaking:
+                    self.last_voice_t = t
             else:
                 self.run_silence += 1
                 self.run_speech = 0

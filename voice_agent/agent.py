@@ -90,6 +90,7 @@ class Reply:
         self.started_audio = False
         self.filler_done = False
         self.interrupted = False
+        self.tts_failed = False
         self.t_first_token: float | None = None
         self.t_first_chunk: float | None = None
         self.task = asyncio.create_task(self._run())
@@ -114,12 +115,9 @@ class Reply:
         try:
             await self._play(audio_q)
             for p in producers:
-                await p  # surface provider errors
+                await p
         except asyncio.CancelledError:
             pass
-        except Exception as e:  # a provider failed: say so, keep the call alive
-            self.agent.log("error", f"{type(e).__name__}: {e}")
-            self.agent.metrics.count("provider_error")
         finally:
             for p in producers:
                 p.cancel()
@@ -133,19 +131,33 @@ class Reply:
             await q.put(None)
             return
         first = True
-        async for tok in self.tokens:
-            if first:
-                self.t_first_token = clock.now()
-                ag.metrics.record("llm_ttft", self.t_first_token - self.t_commit)
-                first = False
-            self.full_text += tok
-            for piece in chunker.push(tok):
-                await q.put((piece, clock.now()))
+        try:
+            async for tok in self.tokens:
+                if first:
+                    self.t_first_token = clock.now()
+                    ag.metrics.record("llm_ttft", self.t_first_token - self.t_commit)
+                    first = False
+                self.full_text += tok
+                for piece in chunker.push(tok):
+                    await q.put((piece, clock.now()))
+        except Exception as e:
+            ag.provider_failed("LLM", e)
+        if not self.full_text.strip():  # nothing usable came: say the prepared line for this step
+            self.full_text = self.action.template()
+            await q.put((self.full_text, clock.now()))
         for piece in chunker.flush():
             await q.put((piece, clock.now()))
         await q.put(None)
 
     async def _synthesise(self, text_q: asyncio.Queue, audio_q: asyncio.Queue) -> None:
+        try:
+            await self._synthesise_chunks(text_q, audio_q)
+        except Exception as e:
+            self.tts_failed = True
+            self.agent.provider_failed("TTS", e)
+        await audio_q.put(None)  # always sent, or playback would wait forever
+
+    async def _synthesise_chunks(self, text_q: asyncio.Queue, audio_q: asyncio.Queue) -> None:
         ag, first_chunk = self.agent, True
         while (item := await text_q.get()) is not None:
             piece, t_ready = item
@@ -161,7 +173,6 @@ class Reply:
                 await audio_q.put((pcm, piece))
             await audio_q.put((None, piece))  # end of this chunk
             first_chunk = False
-        await audio_q.put(None)
 
     async def _next_audio(self, audio_q: asyncio.Queue):
         """Next audio item; plays the filler first if the caller has waited too long."""
@@ -251,6 +262,10 @@ class Agent:
         if self._log:
             self._log(who, msg)
 
+    def provider_failed(self, what: str, e: Exception) -> None:
+        self.log("error", f"{what} failed: {type(e).__name__}: {e}")
+        self.metrics.count("provider_error")
+
     def emit(self, event_type: str, /, **data) -> None:
         for cb in self.on_event:
             cb({"type": event_type, "t": clock.now() - self.t0, **data})
@@ -305,7 +320,9 @@ class Agent:
     async def handle(self, ev) -> None:
         if isinstance(ev, SpeechStarted):
             self.emit("vad", speaking=True)
-            if self.speaking() and not self.sink.paused and not self.sink.ducked:
+            # On speakers the mic hears our own voice, so there only words can interrupt.
+            if (self.speaking() and not self.cfg.echo_guard
+                    and not self.sink.paused and not self.sink.ducked):
                 # react at once, decide on barge-in when words arrive
                 self.content_since_sound = False
                 self.sound_t = ev.t
@@ -328,8 +345,10 @@ class Agent:
             self._on_endpoint()
 
     def _on_words(self, ev: Words) -> None:
-        if self.cfg.echo_guard and self.speaking() and looks_like_echo(ev.text, self.reply.full_text):
-            return
+        if self.cfg.echo_guard and self.speaking():
+            # one interim word that we are saying is most likely our own: wait for more words
+            if looks_like_echo(ev.text, self.reply.full_text, min_words=2 if ev.final else 1):
+                return
         self.buf.update(ev.text, ev.final)
         if ev.words:
             self.last_word_end = ev.words[-1][2]
@@ -438,7 +457,7 @@ class Agent:
         self.emit("bargein", heard=r.spoken_text())
 
     def on_reply_finished(self, reply: Reply) -> None:
-        if reply.interrupted:
+        if reply.interrupted or reply.tts_failed:
             heard = reply.spoken_text()
             if heard:  # keep the history honest: only what the caller actually heard
                 self.history.append({"role": "assistant", "content": heard + " ..."})

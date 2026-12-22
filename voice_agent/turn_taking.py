@@ -64,10 +64,10 @@ def trailing_state(text: str, makes_progress: bool) -> str:
     return "neutral"
 
 
-def looks_like_echo(heard: str, agent_text: str) -> bool:
+def looks_like_echo(heard: str, agent_text: str, min_words: int = 2) -> bool:
     """Speakerphone echo guard: is the 'caller' just our own TTS coming back?"""
     h, a = tokens(heard), set(tokens(agent_text))
-    return len(h) >= 2 and sum(t in a for t in h) / len(h) >= 0.8
+    return len(h) >= min_words and sum(t in a for t in h) / len(h) >= 0.8
 
 
 @dataclass

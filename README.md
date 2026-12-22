@@ -40,7 +40,7 @@ python -m voice_agent chat                # you type as the caller. Typing while
 ```
 
 ```bash
-pytest -q                                 # 83 tests, about 25 s
+pytest -q                                 # 93 tests, about 50 s
 ```
 
 `sim` runs in real time by default so the timestamps read naturally. Add `--speed 0.25` to
@@ -142,7 +142,7 @@ simulation and in a live call.
 
 | Situation | What the agent does |
 |---|---|
-| Caller makes any sound while the agent talks | Pauses within about 60 ms (`protected`), or lowers its volume (the other presets). No words needed yet. |
+| Caller makes any sound while the agent talks (headphones) | Pauses within about 60 ms (`protected`), or lowers its volume (the other presets). No words needed yet. |
 | ...and the words are real ("no wait", "Tuesday", "नहीं") | Stops talking and cancels the LLM and TTS calls in flight (barge-in). |
 | ...and the words are only backchannels ("hmm", "okay", "haan", "accha", "जी", Telugu "sare") | Resumes where it paused. Nothing goes to the LLM. |
 | ...and no words come at all (a cough, a door, a voice in the room) | Resumes 250 ms after the sound ends, or after 1.5 s at most. |
@@ -165,7 +165,8 @@ Saturday, 9 to 5, lunch 1 to 2, some slots already taken) and what to say next: 
 day, offer the two nearest free times, read back, book. The LLM only turns that decision into
 one or two natural sentences in the caller's language. This keeps the prompt small, which
 means a faster first token. The LLM also cannot book a slot that does not exist. The mock LLM
-uses fixed templates for the same decisions, so the whole call runs without an API.
+uses fixed templates for the same decisions, so the whole call runs without an API. If a real
+LLM fails or returns nothing, the agent says the template for that step and the call goes on.
 
 The parser handles "tomorrow", "kal", "कल", "मंगलवार", "11:30", "eleven thirty in the
 morning", "4 baje", "shaam ko saadhe chaar baje" (4:30 PM), "सुबह दस बजे" and "the second
@@ -274,7 +275,7 @@ voice_agent/
   web.py, web/      browser demo server and page
   providers/        mock, openai_compat, anthropic_llm, deepgram (STT + TTS), elevenlabs, hedge
   cli.py            sim, bench, chat, live, check, web
-tests/              83 tests
+tests/              93 tests
 results/            bench.md and a sample transcript
 ```
 
@@ -283,13 +284,12 @@ results/            bench.md and a sample transcript
 - I have not run the real providers end to end, since I tested without paid keys. The clients
   are tested against fake servers that use each vendor's wire format. `check` is the first
   thing to run with real keys.
-- If the LLM fails and there is no working backup, the reply never finishes and the agent
-  stays silent for the rest of the call.
-- With Chrome's recogniser, turn times start when the text arrives, so the recogniser's own
-  delay is missing and the bars look shorter than what the caller feels. Deepgram sends word
-  times, so its turns start at the last word.
-- On speakers, the agent's own voice can still pause it for up to 1.5 s when Chrome's
-  recogniser picks it up.
+- Chrome's recogniser gives no word times, so the browser demo takes the end of speech from
+  voice activity on the microphone. Barge-in times in that mode still start when the text
+  arrives, so they look shorter than they are.
+- On speakers, an echo that Chrome transcribes after the agent has finished talking can still
+  be taken as a caller turn. Headphones avoid it.
+- If the TTS fails, the agent has no other voice to use, so that one reply is silent.
 - Backchannel detection is a word list. A real system would also use prosody and the length
   of the sound, since a short "no" and a short "mm" look the same to voice activity detection.
 - On speakers, fast pausing is off because the microphone hears the agent. Browser echo

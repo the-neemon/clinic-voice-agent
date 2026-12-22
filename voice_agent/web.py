@@ -22,13 +22,14 @@ from urllib.parse import parse_qs, urlparse
 from . import clock
 from .agent import Agent
 from .audio_io import TimedSink
-from .events import Endpoint, SpeechEnded, SpeechStarted, Words
+from .events import Endpoint, SpeechEnded, Words
 from .metrics import Metrics
-from .providers import make_llm, make_tts
+from .providers import ProviderError, make_llm, make_tts
 from .turn_taking import PRESETS
 from .vad import VoiceActivity
 
 STATIC = Path(__file__).parent / "web"
+MAX_STT_DELAY = 3.0  # Chrome's text is matched to voice heard at most this long ago
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
          ".css": "text/css; charset=utf-8"}
 
@@ -80,7 +81,7 @@ async def session(ws) -> None:
     stt_mode = query.get("stt", ["browser"])[0]
     headphones = query.get("headphones", ["0"])[0] == "1"
     cfg = copy.copy(PRESETS.get(preset, PRESETS["protected"]))
-    cfg.echo_guard = True
+    cfg.echo_guard = not headphones
 
     outbox: asyncio.Queue = asyncio.Queue()
 
@@ -92,8 +93,16 @@ async def session(ws) -> None:
             await ws.send(await outbox.get())
 
     rng, metrics = random.Random(16), Metrics()
-    llm = make_llm(None, rng, cfg.hedge_ms, metrics)
-    tts = make_tts(None, rng)
+    try:
+        llm = make_llm(None, rng, cfg.hedge_ms, metrics)
+        tts = make_tts(None, rng)
+        stt = None
+        if stt_mode == "deepgram":
+            from .providers.deepgram import DeepgramSTT
+            stt = DeepgramSTT(cfg.stt_endpoint_ms, vad_events=False)
+    except ProviderError as e:  # usually a missing key: say so in the page, then hang up
+        await ws.send(json.dumps({"type": "log", "who": "error", "msg": str(e)}))
+        return
     sink = WebSink(send, send_audio=tts.name != "mock")
     agent = Agent(llm=llm, tts=tts, sink=sink, cfg=cfg, metrics=metrics, today=date.today(),
                   log=lambda who, msg: send({"type": "log", "who": who, "msg": msg}))
@@ -117,10 +126,14 @@ async def session(ws) -> None:
             raise
 
     tasks = [asyncio.create_task(sender()), asyncio.create_task(run_agent())]
-    if stt_mode == "deepgram":
-        from .providers.deepgram import DeepgramSTT
-        stt = DeepgramSTT(cfg.stt_endpoint_ms, vad_events=False)
-        tasks.append(asyncio.create_task(stt.run(frames(), agent.events)))
+    if stt:
+        async def run_stt():
+            try:
+                await stt.run(frames(), agent.events)
+            except Exception as e:  # wrong key, connection lost
+                send({"type": "log", "who": "error", "msg": f"speech to text failed: {type(e).__name__}: {e}"})
+
+        tasks.append(asyncio.create_task(run_stt()))
 
     try:
         async for msg in ws:
@@ -128,19 +141,18 @@ async def session(ws) -> None:
                 for ev in vad.feed(msg):
                     if isinstance(ev, SpeechEnded) and stt_mode == "browser" and agent.buf.text:
                         endpointer.poke()
-                    # On speakers the mic hears the agent itself, so sound alone must not pause it.
-                    # Barge-in then waits for real words (echo-guarded). Headphones get the fast path.
-                    if headphones or not agent.speaking():
-                        await agent.events.put(ev)
-                if stt_mode == "deepgram":
+                    await agent.events.put(ev)
+                if stt:
                     await audio_q.put(msg)
                 continue
             data = json.loads(msg)
             if data.get("type") == "stt":         # browser speech recognition result
+                # Chrome gives no word times and its text comes late, so take the end of speech
+                # from the microphone audio. Otherwise its delay would be missing from every latency.
                 t = clock.now()
+                if vad.last_voice_t is not None and t - vad.last_voice_t < MAX_STT_DELAY:
+                    t = vad.last_voice_t
                 words = [(w, t, t) for w in data["text"].split()]
-                if not vad.speaking:
-                    await agent.events.put(SpeechStarted(t))
                 await agent.events.put(Words(data["text"].strip(), bool(data.get("final")), words))
                 endpointer.poke()
             elif data.get("type") == "stats":
@@ -174,7 +186,10 @@ def _serve_file(connection, request):
 async def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
     from websockets.asyncio.server import serve as ws_serve
 
-    async with ws_serve(session, host, port, process_request=_serve_file, max_size=2 ** 20):
+    # Browsers send the page's origin. Refusing others stops any website the user has open from
+    # connecting here and spending their API credit. None: scripts, which send no origin.
+    origins = [f"http://{h}:{port}" for h in {"localhost", "127.0.0.1", host}] + [None]
+    async with ws_serve(session, host, port, process_request=_serve_file, origins=origins, max_size=2 ** 20):
         print(f"Open http://{'localhost' if host == '127.0.0.1' else host}:{port} in Chrome. Ctrl+C to stop.")
         print(f"LLM={os.environ.get('VA_LLM', 'mock')}  TTS={os.environ.get('VA_TTS', 'mock')}  "
               f"(set in .env or with --llm / --tts)")

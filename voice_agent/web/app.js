@@ -37,7 +37,13 @@ async function start() {
   $("stop").disabled = false;
   $("timeline").innerHTML = "";
   $("log").innerHTML = "";
-  await startMic();
+  try {
+    await startMic();
+  } catch (e) {
+    if (ws.readyState === 1) addLog("error", `Microphone unavailable: ${e.message}`);
+    ws.close();
+  }
+  if (ws.readyState !== 1) { cleanup(); return; } // hung up meanwhile, e.g. a missing API key
   if ($("stt").value === "browser") startRecogniser();
   statsTimer = setInterval(() => ws.readyState === 1 && ws.send(JSON.stringify({ type: "stats" })), 1500);
 }

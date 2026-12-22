@@ -1,18 +1,26 @@
-"""VAD, pausable playback, hedged LLM calls and the web server's file serving."""
+"""VAD, pausable playback, hedged LLM calls, provider failures and the web server."""
 import asyncio
+import json
 import math
 import random
 from array import array
+from dataclasses import replace
 
 import pytest
+from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
 from voice_agent import clock
+from voice_agent.agent import Agent
 from voice_agent.audio_io import NullSink
 from voice_agent.dialogue import Action
-from voice_agent.events import SpeechEnded, SpeechStarted
+from voice_agent.events import Endpoint, SpeechEnded, SpeechStarted, Words
 from voice_agent.providers.base import BYTES_PER_SECOND, SAMPLE_RATE
 from voice_agent.providers.hedge import HedgedLLM
+from voice_agent.providers.mock import MockTTS
+from voice_agent.turn_taking import PRESETS
 from voice_agent.vad import EnergyDetector, VoiceActivity, WebRTCDetector
+from voice_agent.web import serve
 
 # ------------------------------------------------------------------ VAD
 
@@ -149,8 +157,6 @@ def test_hedge_raises_when_both_fail():
 def test_web_serves_page_and_blocks_traversal():
     import httpx
 
-    from voice_agent.web import serve
-
     async def go():
         server = asyncio.create_task(serve(port=8791))
         await asyncio.sleep(0.5)
@@ -167,3 +173,156 @@ def test_web_serves_page_and_blocks_traversal():
     assert page.status_code == 200 and "Sunrise Clinic" in page.text
     assert js.status_code == 200 and "javascript" in js.headers["content-type"]
     assert bad.status_code == 404
+
+
+# ------------------------------------------------------------------ failures and speakerphone
+
+
+class BrokenLLM(FakeLLM):
+    async def stream(self, messages, note, action):
+        raise RuntimeError("HTTP 429")
+        yield ""
+
+
+class BrokenTTS(MockTTS):
+    broken = False
+
+    async def stream(self, text, lang):
+        if self.broken:
+            raise RuntimeError("HTTP 401")
+        async for pcm in super().stream(text, lang):
+            yield pcm
+
+
+async def _say(agent, text, final=True):
+    t = clock.now()
+    await agent.events.put(SpeechStarted(t))
+    await agent.events.put(Words(text, final, [(w, t, t) for w in text.split()]))
+    if final:
+        await agent.events.put(Endpoint())
+
+
+@pytest.fixture
+def fast_clock():
+    clock.set_scale(0.1)
+    yield
+    clock.set_scale(1.0)
+
+
+@pytest.mark.parametrize("llm", [BrokenLLM("broken", 0), FakeLLM("mute", 0)])
+def test_llm_failure_falls_back_to_the_prepared_line(llm, fast_clock):
+    if llm.name == "mute":
+        async def nothing(*_):
+            return
+            yield
+        llm.stream = nothing
+
+    async def go():
+        agent = Agent(llm=llm, tts=MockTTS(random.Random(16)), sink=NullSink(), cfg=PRESETS["protected"], greet=False)
+        run = asyncio.create_task(agent.run())
+        for i, line in enumerate(["dentist tomorrow at 11 am please", "yes please"], start=1):
+            await _say(agent, line)
+            await agent.wait_until(lambda n=i: agent.agent_finished == n and not agent.speaking(), 20)
+        await agent.events.put(None)
+        await run
+        return agent
+
+    agent = asyncio.run(go())
+    assert agent.state.booking                               # the call still ends in a booking
+    assert all(m["content"].strip() for m in agent.history)  # some APIs reject empty messages
+
+
+def test_tts_failure_ends_the_reply_and_the_call_goes_on(fast_clock):
+    async def go():
+        tts = BrokenTTS(random.Random(16))
+        agent = Agent(llm=FakeLLM("ok", 0), tts=tts, sink=NullSink(), cfg=PRESETS["tuned"], greet=False)
+        run = asyncio.create_task(agent.run())
+        tts.broken = True
+        await _say(agent, "dentist tomorrow at 11 am please")
+        await agent.wait_until(lambda: agent.agent_finished == 1, 20)
+        unheard = [m["role"] for m in agent.history]
+        tts.broken = False
+        await _say(agent, "yes please")
+        await agent.wait_until(lambda: agent.agent_started == 1, 20)
+        await agent.events.put(None)
+        await run
+        return unheard
+
+    assert asyncio.run(go()) == ["user"]                     # a reply nobody heard is not in the history
+
+
+@pytest.mark.parametrize("heard, stops", [("Sunrise", False), ("Sunrise Clinic", False), ("wait Tuesday", True)])
+def test_on_speakers_only_the_callers_words_interrupt(heard, stops, fast_clock):
+    async def go():
+        cfg = replace(PRESETS["protected"], echo_guard=True)
+        agent = Agent(llm=FakeLLM("ok", 0), tts=MockTTS(random.Random(16)), sink=NullSink(), cfg=cfg)
+        run = asyncio.create_task(agent.run())
+        await agent.wait_until(lambda: agent.agent_started == 1, 20)
+        await agent.events.put(SpeechStarted(clock.now()))
+        await asyncio.sleep(0.01)
+        paused = agent.sink.paused
+        await _say(agent, heard, final=False)
+        await asyncio.sleep(0.01)
+        interrupted = agent.metrics.counts["bargein"]
+        await agent.events.put(None)
+        await run
+        return paused, bool(interrupted)
+
+    assert asyncio.run(go()) == (False, stops)
+
+
+# ------------------------------------------------------------------ web calls
+
+
+async def _web(port, client):
+    server = asyncio.create_task(serve(port=port))
+    await asyncio.sleep(0.3)
+    try:
+        return await asyncio.wait_for(client(f"ws://127.0.0.1:{port}/ws"), 20)
+    finally:
+        server.cancel()
+        await asyncio.gather(server, return_exceptions=True)  # frees the port
+
+
+@pytest.mark.parametrize("origin, allowed", [
+    ("http://localhost:8792", True), ("https://evil.example", False)])
+def test_web_accepts_calls_only_from_its_own_page(origin, allowed):
+    async def client(url):
+        try:
+            async with connect(url, origin=origin) as ws:
+                return json.loads(await ws.recv())["type"] == "config"
+        except InvalidStatus as e:
+            assert e.response.status_code == 403
+            return False
+
+    assert asyncio.run(_web(8792, client)) is allowed
+
+
+def test_web_names_the_missing_key(monkeypatch):
+    monkeypatch.delenv("DEEPGRAM_API_KEY", raising=False)
+
+    async def client(url):
+        async with connect(url + "?stt=deepgram") as ws:
+            return [json.loads(m) async for m in ws]         # ends because the server hangs up cleanly
+
+    messages = asyncio.run(_web(8793, client))
+    assert [m["who"] for m in messages] == ["error"] and "DEEPGRAM_API_KEY" in messages[0]["msg"]
+
+
+def test_web_counts_the_browser_recognisers_delay():
+    async def client(url):
+        async with connect(url + "?stt=browser&preset=tuned") as ws:
+            while json.loads(await ws.recv()).get("who") != "agent":
+                pass
+            await asyncio.sleep(0.3)
+            audio = _noise(0.3) + _voiced(0.6) + _noise(0.8)
+            for i in range(0, len(audio), 640):              # real time, like a microphone
+                await ws.send(audio[i:i + 640])
+                await asyncio.sleep(0.02)
+            await ws.send(json.dumps({"type": "stt", "text": "dentist tomorrow at 11 am", "final": True}))
+            while (ev := json.loads(await ws.recv()))["type"] != "turn_timing":
+                pass
+            return ev["commit"] - ev["speech_end"]
+
+    # 0.8 s until the text arrives + 0.25 s silence wait; counted from the text it would be 0.25
+    assert asyncio.run(_web(8794, client)) > 0.9
