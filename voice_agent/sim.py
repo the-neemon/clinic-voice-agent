@@ -14,6 +14,7 @@ from datetime import date
 
 from . import clock
 from .agent import Agent
+from .dialogue import Clinic
 from .events import Endpoint, SpeechEnded, SpeechStarted, Words
 from .providers.mock import Latency
 
@@ -22,6 +23,8 @@ NOISE = re.compile(r"<noise:(\d+(?:\.\d+)?)>")   # a cough or bang: voice activi
 
 
 class SimSTT:
+    VAD_HANGOVER = 0.15  # silence before the VAD says speech ended
+
     def __init__(self, agent: Agent, rng: random.Random, endpoint_ms: int):
         self.agent, self.lat = agent, Latency(rng)
         self.endpoint_s = endpoint_ms / 1000
@@ -45,8 +48,6 @@ class SimSTT:
         at = max(clock.now() + delay, self.last_at)   # recogniser output never overtakes itself
         self.last_at = at
         self.outbox.put_nowait((at, ev))
-
-    VAD_HANGOVER = 0.15  # silence before the VAD says speech ended
 
     def voice_start(self, t: float) -> None:
         """Caller made a sound: resets the silence timers; VAD fires SpeechStarted if it was quiet."""
@@ -116,7 +117,6 @@ class CallResult:
     scenario: str
     transcript: list[str]
     failures: list[str]
-    commits: int
     premature: int
 
 
@@ -171,8 +171,6 @@ class SimCaller:
 
 async def run_call(scenario: Scenario, *, llm, tts, sink, cfg, metrics, rng: random.Random,
                    today: date, log=None) -> CallResult:
-    from .dialogue import Clinic
-
     transcript: list[str] = []
 
     def _log(who, msg):
@@ -203,11 +201,11 @@ async def run_call(scenario: Scenario, *, llm, tts, sink, cfg, metrics, rng: ran
     n_barge = sum(1 for line in transcript if "barge-in" in line)
     if scenario.expect_bargeins is not None and n_barge != scenario.expect_bargeins:
         failures.append(f"barge-ins {n_barge} != {scenario.expect_bargeins}")
-    n_bc = sum(1 for line in transcript if "(backchannel" in line)
     if scenario.expect_resume and not any("false interruption recovered" in line for line in transcript):
         failures.append("agent did not resume after a noise")
+    n_bc = sum(1 for line in transcript if "(backchannel" in line)
     if n_bc < scenario.expect_backchannels:
         failures.append(f"backchannels ignored {n_bc} < {scenario.expect_backchannels}")
     if caller.premature and not scenario.stress:
         failures.append(f"{caller.premature} premature turn end(s)")
-    return CallResult(scenario.name, transcript, failures, agent.commits, caller.premature)
+    return CallResult(scenario.name, transcript, failures, caller.premature)

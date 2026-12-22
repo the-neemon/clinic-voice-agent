@@ -80,7 +80,6 @@ class VoiceActivity:
         self.run_speech = 0
         self.run_silence = 0
         self.buf = b""
-        self.audio_t = None  # clock time of the end of the audio seen so far
 
     def feed(self, pcm: bytes, now: float | None = None) -> list:
         """Feed any amount of audio. Returns the events it completes, timed on the shared clock."""

@@ -1,4 +1,4 @@
-"""Command line: sim, bench, chat, live, check.  Run `python -m voice_agent -h`."""
+"""Command line: sim, bench, chat, live, check, web.  Run `python -m voice_agent -h`."""
 import argparse
 import asyncio
 import os
@@ -11,7 +11,7 @@ from datetime import date
 from . import clock
 from .agent import Agent
 from .audio_io import NullSink
-from .dialogue import Action, BookingState, Clinic
+from .dialogue import BookingState, Clinic
 from .events import Endpoint, SpeechStarted, Words
 from .metrics import Metrics, percentile
 from .providers import LLM_CHOICES, TTS_CHOICES, ProviderError, load_dotenv, make_llm, make_tts
@@ -46,9 +46,9 @@ async def cmd_sim(args) -> int:
     for sc in scenarios:
         rng = random.Random(SEED)
         print(f"=== {sc.name}: {sc.description}")
-        res = await run_call(sc, llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics), tts=make_tts(args.tts, rng), sink=NullSink(),
-                             cfg=cfg, metrics=metrics, rng=rng, today=TODAY,
-                             log=None if args.quiet else _print)
+        res = await run_call(sc, llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics),
+                             tts=make_tts(args.tts, rng), sink=NullSink(), cfg=cfg, metrics=metrics,
+                             rng=rng, today=TODAY, log=None if args.quiet else _print)
         failed += bool(res.failures)
         print(f"--> {'FAIL ' + '; '.join(res.failures) if res.failures else 'PASS'}\n")
     print(metrics.table())
@@ -65,15 +65,16 @@ async def cmd_bench(args) -> int:
               "Pass --allow-real to do it anyway.")
         return 2
     clock.set_scale(1.0 if _real(args) else args.speed)
-    rows, md = [], []
+    rows = []
     for preset in args.presets.split(","):
         cfg, metrics = PRESETS[preset], Metrics()
         jobs = []
         for rep in range(args.reps):
             for sc in SCENARIOS:
                 rng = random.Random(SEED * 1000 + rep * 100 + SCENARIOS.index(sc))
-                jobs.append(run_call(sc, llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics), tts=make_tts(args.tts, rng),
-                                     sink=NullSink(), cfg=cfg, metrics=metrics, rng=rng, today=TODAY))
+                jobs.append(run_call(sc, llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics),
+                                     tts=make_tts(args.tts, rng), sink=NullSink(), cfg=cfg, metrics=metrics,
+                                     rng=rng, today=TODAY))
         t = time.perf_counter()
         results = await asyncio.gather(*jobs)
         passed = sum(not r.failures for r in results)
@@ -89,8 +90,7 @@ async def cmd_bench(args) -> int:
     head = ["preset", "e2e p50", "e2e p95", "first sound p95", "endpoint p50", "llm ttft p50",
             "silent after interruption p50", "premature turn ends", "speculation hits", "fillers", "hedges",
             "calls passed"]
-    md.append("| " + " | ".join(head) + " |")
-    md.append("|" + "---|" * len(head))
+    md = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     for r in rows:
         md.append("| " + " | ".join(x if isinstance(x, str) else f"{x:.0f}" if isinstance(x, float) else str(x)
                                     for x in r) + " |")
@@ -99,7 +99,8 @@ async def cmd_bench(args) -> int:
     print(table)
     os.makedirs(RESULTS, exist_ok=True)
     with open(f"{RESULTS}/bench.md", "w") as f:
-        f.write(f"# Benchmark ({args.reps} x {len(SCENARIOS)} scripted calls per preset, seed {SEED}, mocked providers)\n\n")
+        f.write(f"# Benchmark ({args.reps} x {len(SCENARIOS)} scripted calls per preset, seed {SEED}, "
+                "mocked providers)\n\n")
         f.write("All times in ms. Each preset adds one change to the row above it.\n\n" + table + "\n")
     print(f"\nSaved to {RESULTS}/bench.md")
     return 0
@@ -156,7 +157,8 @@ async def cmd_live(args) -> int:
     cfg.echo_guard = not args.headphones
     metrics = Metrics()
     agent = Agent(llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics), tts=make_tts(args.tts, rng),
-                  sink=SpeakerSink(), cfg=cfg, metrics=metrics, today=date.today(), log=lambda who, msg: _print(f"  {who:<7} {msg}"))
+                  sink=SpeakerSink(), cfg=cfg, metrics=metrics, today=date.today(),
+                  log=lambda who, msg: _print(f"  {who:<7} {msg}"))
     stt = DeepgramSTT(cfg.stt_endpoint_ms, vad_events=not args.headphones)
     mic = MicSource()
     print("Live call. Speak after the greeting. Ctrl+C to hang up."
@@ -251,7 +253,7 @@ async def cmd_check(args) -> int:
     return 0 if ok else 1
 
 
-# --------------------------------------------------------------------------- main
+# --------------------------------------------------------------------------- web
 async def cmd_web(args) -> int:
     from .web import serve
 
@@ -264,6 +266,7 @@ async def cmd_web(args) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- main
 def main(argv=None) -> int:
     load_dotenv()
     ap = argparse.ArgumentParser(prog="python -m voice_agent", description=__doc__)

@@ -28,7 +28,7 @@ FILLERS = {"hmm", "hm", "mm", "umm", "um", "uh", "uhh", "er", "erm", "matlab", "
 CONNECTORS = {
     "and", "at", "on", "the", "to", "for", "with", "in", "of", "a", "an", "but", "or", "maybe",
     "like", "around", "about", "by", "is", "my", "so",
-    "ko", "ki", "ka", "ke", "aur", "mein", "par", "se", "ya", "toh", "to",
+    "ko", "ki", "ka", "ke", "aur", "mein", "par", "se", "ya", "toh",
     "को", "की", "का", "के", "और", "में", "पर", "से", "या", "तो",
 }
 POLITE_ENDINGS = {"please", "thanks", "thank", "you", "ji", "dhanyavaad", "धन्यवाद", "कीजिए", "kijiye"}

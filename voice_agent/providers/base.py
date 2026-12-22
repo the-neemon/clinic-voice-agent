@@ -2,7 +2,7 @@
 
     LLM.stream(messages, note, action)  -> async iterator of text tokens
     TTS.stream(text, lang)              -> async iterator of 16 kHz mono int16 PCM bytes
-    STT.run(audio_frames, out_queue)    -> puts events.SpeechStarted / Words / Endpoint
+    STT.run(audio_frames, out_queue)    -> puts events (see events.py)
 
 Cancelling the task that iterates a stream must stop the request; every
 provider here closes its HTTP stream or socket in a `finally` / context manager.

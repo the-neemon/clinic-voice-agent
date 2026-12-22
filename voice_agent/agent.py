@@ -216,6 +216,8 @@ class Reply:
 
 
 class Agent:
+    FILLERS = {"en": "Okay,", "hi": "जी,", "te": "సరే,"}
+
     def __init__(self, *, llm, tts, sink, cfg: TurnConfig, metrics: Metrics | None = None,
                  clinic: Clinic | None = None, today: date | None = None,
                  log: Callable[[str, str], None] | None = None, greet: bool = True):
@@ -233,8 +235,6 @@ class Agent:
         self.last_word_end: float | None = None
         self.agent_started = 0       # replies that reached audio
         self.agent_finished = 0      # replies finished or cut off
-        self.commits = 0
-        self.turns: list[Turn] = []
         self.on_commit: list[Callable[[str], None]] = []
         self.on_event: list[Callable[[dict], None]] = []   # UI hooks (web demo)
         self.fillers: dict[str, bytes] = {}
@@ -255,10 +255,8 @@ class Agent:
         for cb in self.on_event:
             cb({"type": event_type, "t": clock.now() - self.t0, **data})
 
-    FILLERS = {"en": "Okay,", "hi": "जी,", "te": "సరే,"}
-
     def filler_text(self, lang: str) -> str:
-        return self.FILLERS.get(lang, "Okay,")
+        return self.FILLERS.get(lang, self.FILLERS["en"])
 
     async def _prepare_fillers(self) -> None:
         """Synthesise the filler words once, so playing one costs no TTS time."""
@@ -399,7 +397,6 @@ class Agent:
         speech_end = self.last_word_end
         if speech_end is not None:
             self.metrics.record("endpoint", now - speech_end)
-        self.commits += 1
         for cb in self.on_commit:
             cb(text)
         self.log("caller", text)
@@ -419,7 +416,6 @@ class Agent:
                 turn.spec = "miss"
             self._drop_spec()
             tokens = self.llm.stream(list(self.history), self.state.note(action), action)
-        self.turns.append(turn)
         self.metrics.turns.append({**turn.__dict__, "lang": action.lang})
         self.reply = Reply(self, action, speech_end, now, tokens=tokens)
         self.notify()
@@ -466,11 +462,10 @@ class Agent:
 
     def _resume(self, reason: str | None) -> None:
         """Carry on talking after a sound that turned out not to be an interruption."""
-        if self.sink.paused or self.sink.ducked:
-            if reason and self.speaking():
-                self.metrics.count(reason)
-                self.log("event", f"agent resumes ({reason.replace('_', ' ')})")
-                self.emit("resume", reason=reason)
+        if (self.sink.paused or self.sink.ducked) and reason and self.speaking():
+            self.metrics.count(reason)
+            self.log("event", f"agent resumes ({reason.replace('_', ' ')})")
+            self.emit("resume", reason=reason)
         if self.sink.paused:
             self.sink.resume()
         if self.sink.ducked:

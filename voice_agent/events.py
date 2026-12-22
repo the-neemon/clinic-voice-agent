@@ -1,6 +1,6 @@
 """Events a speech-to-text stream sends to the agent.
 
-The simulated caller and the real Deepgram client both produce exactly these,
+The simulated caller, the browser page and the live microphone all produce these,
 so the turn-taking code cannot tell them apart.
 """
 from dataclasses import dataclass, field

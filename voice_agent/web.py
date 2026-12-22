@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 from . import clock
 from .agent import Agent
 from .audio_io import TimedSink
-from .events import Endpoint, SpeechEnded, SpeechStarted, Words  # noqa: F401
+from .events import Endpoint, SpeechEnded, SpeechStarted, Words
 from .metrics import Metrics
 from .providers import make_llm, make_tts
 from .turn_taking import PRESETS
@@ -108,6 +108,7 @@ async def session(ws) -> None:
 
     send({"type": "config", "llm": llm.name, "tts": tts.name, "stt": stt_mode, "preset": preset,
           "vad": vad.detector.name, "browser_tts": tts.name == "mock", "filler_ms": cfg.filler_after_ms})
+
     async def run_agent():
         try:
             await agent.run()
@@ -120,10 +121,6 @@ async def session(ws) -> None:
         from .providers.deepgram import DeepgramSTT
         stt = DeepgramSTT(cfg.stt_endpoint_ms, vad_events=False)
         tasks.append(asyncio.create_task(stt.run(frames(), agent.events)))
-
-    def stats():
-        s = metrics.summary()
-        send({"type": "stats", "stages": s, "counts": dict(metrics.counts)})
 
     try:
         async for msg in ws:
@@ -147,7 +144,7 @@ async def session(ws) -> None:
                 await agent.events.put(Words(data["text"].strip(), bool(data.get("final")), words))
                 endpointer.poke()
             elif data.get("type") == "stats":
-                stats()
+                send({"type": "stats", "stages": metrics.summary(), "counts": dict(metrics.counts)})
     finally:
         await audio_q.put(None)
         await agent.events.put(None)

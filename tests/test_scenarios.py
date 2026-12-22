@@ -19,8 +19,8 @@ async def _run_all(preset: str, seeds: range) -> list:
     for seed in seeds:
         for sc in SCENARIOS:
             rng = random.Random(seed)
-            jobs.append(run_call(sc, llm=make_llm("mock", rng, PRESETS[preset].hedge_ms), tts=MockTTS(rng), sink=NullSink(), cfg=PRESETS[preset],
-                                 metrics=Metrics(), rng=rng, today=TODAY))
+            jobs.append(run_call(sc, llm=make_llm("mock", rng, PRESETS[preset].hedge_ms), tts=MockTTS(rng),
+                                 sink=NullSink(), cfg=PRESETS[preset], metrics=Metrics(), rng=rng, today=TODAY))
     return await asyncio.gather(*jobs)
 
 

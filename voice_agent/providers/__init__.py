@@ -1,4 +1,4 @@
-"""Pick providers by name (CLI flag) or environment (VA_LLM, VA_TTS, VA_STT)."""
+"""Pick providers by name (CLI flag) or environment (VA_LLM, VA_TTS)."""
 import os
 import random
 
@@ -6,7 +6,6 @@ from .base import ProviderError
 
 LLM_CHOICES = ["mock", "groq", "openai", "gemini", "openrouter", "ollama", "anthropic"]
 TTS_CHOICES = ["mock", "elevenlabs", "deepgram"]
-STT_CHOICES = ["sim", "deepgram"]
 
 
 def make_llm(name: str | None, rng: random.Random, hedge_ms: int | None = None, metrics=None):

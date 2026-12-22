@@ -1,0 +1,202 @@
+preset=protected  llm=mock  tts=mock  stt=simulated  speed=4x
+
+=== en_happy_path: English, no surprises: dentist tomorrow at 11:30.
+  5.41s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  7.94s  caller  hi I need to see a dentist tomorrow
+  8.37s  timing  first audio 742 ms after caller stopped
+  9.39s  agent   What time works for
+ 10.79s  agent   you on Tuesday 22 Dec?
+ 13.15s  caller  eleven thirty in the morning please
+ 13.75s  timing  first audio 1032 ms after caller stopped
+ 14.77s  agent   So that's Dental with
+ 17.27s  agent   Dr. Rao on Tuesday 22 Dec at 11:30 AM.
+ 18.07s  agent   Shall I confirm?
+ 19.38s  caller  yes please
+ 19.79s  timing  first audio 853 ms after caller stopped
+ 20.01s  agent   Done.
+ 23.54s  agent   You're booked with Dr. Rao on Tuesday 22 Dec at 11:30 AM.
+ 26.64s  agent   Your reference is S C 2 2 1 1 3 0.
+--> PASS
+
+=== en_barge_in: Caller cuts the agent off mid-question with the answer.
+  5.41s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  8.24s  caller  hello I'd like to book an appointment
+  8.49s  timing  first audio 899 ms after caller stopped
+  8.72s  agent   Sure.
+  9.49s  event   barge-in: agent stops talking
+  9.49s  agent   [cut off after: "Sure. Which"]
+ 10.63s  caller  sorry tomorrow at 4 pm
+ 11.20s  timing  first audio 979 ms after caller stopped
+ 12.22s  agent   So that's General with
+ 14.72s  agent   Dr. Iyer on Tuesday 22 Dec at 4 PM.
+ 15.52s  agent   Shall I confirm?
+ 16.58s  caller  yes
+ 16.96s  timing  first audio 811 ms after caller stopped
+ 17.19s  agent   Done.
+ 20.67s  agent   You're booked with Dr. Iyer on Tuesday 22 Dec at 4 PM.
+ 23.77s  agent   Your reference is S C 2 2 1 6 0 0.
+--> PASS
+
+=== en_backchannels: Caller says 'mm-hmm' and 'okay' while the agent reads back. Agent must not stop.
+  5.40s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  8.92s  caller  I want to book a skin doctor for Wednesday at 10 am
+  9.46s  timing  first audio 916 ms after caller stopped
+ 10.74s  caller  mm-hmm   (backchannel, agent keeps talking)
+ 10.74s  event   agent resumes (resumed after backchannel)
+ 11.07s  agent   So that's Dermatology with
+ 12.00s  caller  okay   (backchannel, agent keeps talking)
+ 12.00s  event   agent resumes (resumed after backchannel)
+ 14.14s  agent   Dr. Mehta on Wednesday 23 Dec at 10 AM.
+ 14.94s  agent   Shall I confirm?
+ 16.29s  caller  yes confirm
+ 16.89s  timing  first audio 1052 ms after caller stopped
+ 17.12s  agent   Done.
+ 20.70s  agent   You're booked with Dr. Mehta on Wednesday 23 Dec at 10 AM.
+ 23.80s  agent   Your reference is S C 2 3 1 0 0 0.
+--> PASS
+
+=== en_thinking_pause: Caller pauses on 'umm' for 0.9 s mid-sentence. Agent must wait, not answer.
+  5.40s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  7.80s  caller  I need a general checkup on Thursday
+  8.34s  timing  first audio 906 ms after caller stopped
+  9.37s  agent   What time works for
+ 10.77s  agent   you on Thursday 24 Dec?
+ 14.24s  caller  let me think at umm 3 pm
+ 15.08s  agent   (Okay,  <- filler while the reply is slow)
+ 15.30s  timing  first audio 1429 ms after caller stopped
+ 16.40s  agent   So that's General with
+ 18.90s  agent   Dr. Iyer on Thursday 24 Dec at 3 PM.
+ 19.70s  agent   Shall I confirm?
+ 20.74s  caller  yes
+ 21.47s  timing  first audio 1158 ms after caller stopped
+ 21.69s  agent   Done.
+ 25.13s  agent   You're booked with Dr. Iyer on Thursday 24 Dec at 3 PM.
+ 28.22s  agent   Your reference is S C 2 4 1 5 0 0.
+--> PASS
+
+=== hi_romanised: Hinglish caller, 'haan' backchannel, 'saadhe chaar baje' (4:30).
+  5.41s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  7.86s  caller  namaste mujhe kal ka appointment chahiye
+  8.30s  timing  first audio 842 ms after caller stopped
+  8.52s  agent   मंगलवार,
+  9.28s  caller  haan   (backchannel, agent keeps talking)
+  9.28s  event   agent resumes (resumed after backchannel)
+ 11.26s  agent   22 दिसंबर को कितने बजे आना ठीक रहेगा?
+ 13.25s  caller  shaam ko saadhe chaar baje
+ 13.77s  timing  first audio 835 ms after caller stopped
+ 14.29s  agent   तो मंगलवार,
+ 17.09s  agent   22 दिसंबर को शाम 4:30 बजे, Dr. Iyer के साथ.
+ 17.89s  agent   कन्फ़र्म कर दूँ?
+ 19.28s  caller  haan theek hai
+ 19.95s  timing  first audio 1018 ms after caller stopped
+ 20.47s  agent   हो गया.
+ 24.07s  agent   मंगलवार, 22 दिसंबर को शाम 4:30 बजे Dr. Iyer के साथ बुक है.
+ 26.87s  agent   रेफ़रेंस S C 2 2 1 6 3 0 है.
+--> PASS
+
+=== hi_devanagari_barge_in: Devanagari Hindi; caller interrupts to change the day.
+  5.40s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  7.85s  caller  मुझे सोमवार को डॉक्टर से मिलना है
+  8.65s  agent   (जी,  <- filler while the reply is slow)
+  8.88s  timing  first audio 1427 ms after caller stopped
+  9.18s  agent   सोमवार,
+  9.69s  event   barge-in: agent stops talking
+  9.69s  agent   [cut off after: "सोमवार, 21"]
+ 11.24s  caller  नहीं रुकिए मंगलवार सुबह 10 बजे
+ 11.66s  timing  first audio 834 ms after caller stopped
+ 12.18s  agent   तो मंगलवार,
+ 14.98s  agent   22 दिसंबर को सुबह 10 बजे, Dr. Iyer के साथ.
+ 15.78s  agent   कन्फ़र्म कर दूँ?
+ 17.31s  caller  हाँ ठीक है
+ 18.06s  agent   (जी,  <- filler while the reply is slow)
+ 18.28s  timing  first audio 1426 ms after caller stopped
+ 18.88s  agent   हो गया.
+ 22.48s  agent   मंगलवार, 22 दिसंबर को सुबह 10 बजे Dr. Iyer के साथ बुक है.
+ 25.28s  agent   रेफ़रेंस S C 2 2 1 0 0 0 है.
+--> PASS
+
+=== en_slot_taken: Requested slot is booked; agent offers the two nearest; caller picks one.
+  5.40s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  8.49s  caller  can I get a dentist appointment tomorrow at 11 am
+  8.66s  timing  first audio 596 ms after caller stopped
+  8.89s  agent   Sorry,
+  9.99s  agent   that time isn't available.
+ 11.98s  agent   I have 10:30 AM or 11:30 AM.
+ 12.79s  agent   Which one works?
+ 14.33s  caller  11:30 is fine
+ 15.13s  agent   (Okay,  <- filler while the reply is slow)
+ 15.36s  timing  first audio 1424 ms after caller stopped
+ 16.46s  agent   So that's Dental with
+ 18.96s  agent   Dr. Rao on Tuesday 22 Dec at 11:30 AM.
+ 19.76s  agent   Shall I confirm?
+ 20.80s  caller  yes
+ 21.29s  timing  first audio 899 ms after caller stopped
+ 21.52s  agent   Done.
+ 25.03s  agent   You're booked with Dr. Rao on Tuesday 22 Dec at 11:30 AM.
+ 28.13s  agent   Your reference is S C 2 2 1 1 3 0.
+--> PASS
+
+=== mixed_telugu_backchannel: English caller who backchannels in Telugu ('sare').
+  5.40s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  8.04s  caller  I need an appointment on Friday at 2 pm
+  8.51s  timing  first audio 837 ms after caller stopped
+  9.69s  caller  sare   (backchannel, agent keeps talking)
+  9.69s  event   agent resumes (resumed after backchannel)
+ 10.06s  agent   So that's General with
+ 12.56s  agent   Dr. Iyer on Friday 25 Dec at 2 PM.
+ 13.36s  agent   Shall I confirm?
+ 14.65s  caller  yes confirm
+ 15.36s  timing  first audio 1082 ms after caller stopped
+ 15.58s  agent   Done.
+ 18.98s  agent   You're booked with Dr. Iyer on Friday 25 Dec at 2 PM.
+ 22.09s  agent   Your reference is S C 2 5 1 4 0 0.
+--> PASS
+
+=== en_cough_while_agent_talks: Caller coughs during the read-back: voice activity but no words. Agent must carry on, not stop.
+  5.41s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  7.70s  caller  dentist on Wednesday at 9:30 am
+  8.51s  agent   (Okay,  <- filler while the reply is slow)
+  8.73s  timing  first audio 1424 ms after caller stopped
+ 10.26s  event   agent resumes (false interruption recovered)
+ 10.50s  agent   So that's Dental with
+ 13.00s  agent   Dr. Rao on Wednesday 23 Dec at 9:30 AM.
+ 13.80s  agent   Shall I confirm?
+ 15.05s  caller  yes please
+ 15.39s  timing  first audio 725 ms after caller stopped
+ 15.61s  agent   Done.
+ 19.07s  agent   You're booked with Dr. Rao on Wednesday 23 Dec at 9:30 AM.
+ 22.17s  agent   Your reference is S C 2 3 0 9 3 0.
+--> PASS
+
+=== stress_mid_sentence_pause: Stress test: a 0.4 s pause after a phrase that already sounds complete. Fast endpointing cuts in here; slower endpointing does not. The call still books correctly.
+  5.40s  agent   Namaste, Sunrise Clinic. You can speak in English or Hindi. How can I help you today?
+  7.81s  caller  I'd like to come in on Thursday
+  8.20s  event   barge-in: agent stops talking
+  8.20s  agent   [cut off after: ""]
+  9.34s  caller  at 3 pm if possible
+  9.97s  timing  first audio 993 ms after caller stopped
+ 10.99s  agent   So that's General with
+ 13.49s  agent   Dr. Iyer on Thursday 24 Dec at 3 PM.
+ 14.29s  agent   Shall I confirm?
+ 15.30s  caller  yes
+ 15.68s  timing  first audio 800 ms after caller stopped
+ 15.91s  agent   Done.
+ 19.52s  agent   You're booked with Dr. Iyer on Thursday 24 Dec at 3 PM.
+ 22.62s  agent   Your reference is S C 2 4 1 5 0 0.
+--> PASS
+
+stage            n   p50 ms   p95 ms   meaning
+------------------------------------------------------------------------------------------------
+endpoint        27      400      453   caller stops -> turn committed (STT silence + finalise + our extra wait)
+llm_ttft        26      269      671   turn committed -> first LLM token (about 0 when speculation hits)
+first_chunk     26      315      736   turn committed -> first text chunk handed to TTS
+tts_ttfb        36      166      353   chunk handed to TTS -> first audio bytes
+e2e             26      906     1427   caller stops -> first audio of the answer  (what the caller feels)
+first_sound     26      906     1203   caller stops -> first agent sound, filler included
+react            8       46       88   caller starts making sound -> agent pauses or ducks (voice activity only)
+quiet            3       61       75   caller starts an interruption -> agent silent (pause mode: on the sound; duck mode: on the words)
+bargein          3      346      387   caller's first real word -> agent audio stopped (needs words, not just sound)
+
+counts: backchannel_ignored=4, bargein=3, false_interruption_recovered=1, filler_used=5, hedge_fired=7, hedge_won_by_backup=2, held_for_more_speech=1, premature_commit=1, resumed_after_backchannel=4, spec_hit=21, spec_started=91
+
+10/10 scenarios passed. Per-turn log: results/turns.jsonl

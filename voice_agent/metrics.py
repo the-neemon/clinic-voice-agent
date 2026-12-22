@@ -36,12 +36,6 @@ class Metrics:
     def count(self, name: str, n: int = 1) -> None:
         self.counts[name] += n
 
-    def merge(self, other: "Metrics") -> None:
-        for k, v in other.samples.items():
-            self.samples[k].extend(v)
-        self.counts.update(other.counts)
-        self.turns.extend(other.turns)
-
     def summary(self) -> dict:
         return {k: {"n": len(self.samples[k]), "p50": percentile(self.samples[k], 50),
                     "p95": percentile(self.samples[k], 95)} for k, _ in STAGES if self.samples.get(k)}

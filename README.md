@@ -9,8 +9,8 @@ making a sound and resumes if the sound was a cough. A slow LLM is covered by a 
 filler and a hedged backup request. Every stage is timed with p50 and p95. A browser
 demo draws each turn's latency as it happens.
 
-Everything runs on mocks out of the box, with no keys and no installs beyond `httpx`. Real
-providers plug in with your own API keys: Deepgram for STT, any OpenAI-compatible LLM
+Everything runs on mocks out of the box, with no keys. Real providers plug in with your
+own API keys: Deepgram for STT, any OpenAI-compatible LLM
 (Groq, OpenAI, Gemini, OpenRouter, Ollama) or Claude for the LLM, with ElevenLabs or Deepgram
 for TTS.
 
@@ -85,7 +85,7 @@ python -m voice_agent chat --llm groq --tts elevenlabs --speak   # you type, it 
 
 ```bash
 pip install -r requirements-audio.txt
-python -m voice_agent live --llm groq --tts elevenlabs      # microphone in, speaker out
+python -m voice_agent live --preset protected --llm groq --tts elevenlabs   # microphone in, speaker out
 ```
 
 `live` needs a Deepgram key. Use headphones and pass `--headphones`. On speakers, an echo
@@ -196,7 +196,7 @@ real keys to get the real numbers for your network.
 ### What each change buys (`python -m voice_agent bench`)
 
 Each row adds one change to the row above it. The simulation runs on a real event loop, so
-p50 moves by about 10 ms and p95 by up to about 50 ms between runs. The raw output is in
+p50 moves by tens of ms and p95 by 100 ms or more between runs. The raw output is in
 `results/bench.md`.
 
 | Configuration | Change | e2e p50 | e2e p95 | first sound p95 | silent after interruption p50 |
@@ -283,6 +283,13 @@ results/            bench.md and a sample transcript
 - I have not run the real providers end to end, since I tested without paid keys. The clients
   are tested against fake servers that use each vendor's wire format. `check` is the first
   thing to run with real keys.
+- If the LLM fails and there is no working backup, the reply never finishes and the agent
+  stays silent for the rest of the call.
+- With Chrome's recogniser, turn times start when the text arrives, so the recogniser's own
+  delay is missing and the bars look shorter than what the caller feels. Deepgram sends word
+  times, so its turns start at the last word.
+- On speakers, the agent's own voice can still pause it for up to 1.5 s when Chrome's
+  recogniser picks it up.
 - Backchannel detection is a word list. A real system would also use prosody and the length
   of the sound, since a short "no" and a short "mm" look the same to voice activity detection.
 - On speakers, fast pausing is off because the microphone hears the agent. Browser echo
