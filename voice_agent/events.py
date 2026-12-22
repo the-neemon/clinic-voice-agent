@@ -19,6 +19,14 @@ class SpeechStarted:
 class SpeechEnded:
     """Voice activity stopped (local VAD). Says nothing about whether the turn is over."""
     t: float
+    scored: bool = False  # a TurnScore for this silence will follow
+
+
+@dataclass
+class TurnScore:
+    """How finished the caller sounded when they went quiet (Smart Turn model)."""
+    t: float              # the SpeechEnded it belongs to
+    finished: float       # 0 = still talking, 1 = done
 
 
 @dataclass

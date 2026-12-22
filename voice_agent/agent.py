@@ -16,7 +16,7 @@ from typing import Callable
 from . import clock
 from .chunker import Chunker
 from .dialogue import Action, BookingState, Clinic
-from .events import Endpoint, SpeechEnded, SpeechStarted, Words
+from .events import Endpoint, SpeechEnded, SpeechStarted, TurnScore, Words
 from .metrics import Metrics
 from .providers.base import BYTES_PER_SECOND
 from .turn_taking import (TurnBuffer, TurnConfig, first_content_index, has_content, is_filler_only,
@@ -90,6 +90,7 @@ class Reply:
         self.started_audio = False
         self.filler_done = False
         self.interrupted = False
+        self.undone = False
         self.tts_failed = False
         self.t_first_token: float | None = None
         self.t_first_chunk: float | None = None
@@ -99,6 +100,9 @@ class Reply:
 
     def done(self) -> bool:
         return self.task.done()
+
+    def unheard(self) -> bool:
+        return not self.started_audio and not self.filler_done
 
     def spoken_text(self) -> str:
         return " ".join(self.spoken_chunks + ([self.current_chunk] if self.current_chunk else [])).strip()
@@ -255,6 +259,11 @@ class Agent:
         self.false_pauses = 0        # pauses for a sound that had no words in it
         self.commit_held = False     # a sound cancelled the pending end of turn
         self.caller_speaking = False # according to the local VAD
+        self.score_for: float | None = None    # the silence whose TurnScore is still to come
+        self.sounded_unfinished = False
+        self.endpoint: tuple[float, float] | None = None  # pending turn end: (when, extra wait)
+        self.undo: tuple[str, BookingState, int] | None = None  # last turn: text, state and history before it
+        self.unheard_at_sound = False  # the caller made a sound before our answer had started
         self.answered_until = 0.0    # end of the last word already answered
         self._cond = asyncio.Condition()
         self._log = log
@@ -325,12 +334,14 @@ class Agent:
         if isinstance(ev, SpeechStarted):
             self.emit("vad", speaking=True)
             self.caller_speaking = True
+            self.score_for, self.sounded_unfinished = None, False
             # On speakers the mic hears our own voice, so there only words can interrupt.
             if (self.speaking() and not self.cfg.echo_guard
                     and not self.sink.paused and not self.sink.ducked):
                 # react at once, decide on barge-in when words arrive
                 self.content_since_sound = False
                 self.sound_t = ev.t
+                self.unheard_at_sound = self.reply.unheard()
                 if self.cfg.interrupt_mode == "pause" and self.false_pauses < self.cfg.max_false_pauses:
                     self.sink.pause()
                 else:
@@ -343,6 +354,7 @@ class Agent:
         elif isinstance(ev, SpeechEnded):
             self.emit("vad", speaking=False)
             self.caller_speaking = False
+            self.score_for = ev.t if ev.scored else None
             if self.commit_held and self.commit_task is None:
                 # the sound stopped us from answering: answer after all if no words follow
                 self.commit_task = asyncio.create_task(self._commit_after(self.cfg.sound_without_words_ms / 1000))
@@ -354,6 +366,8 @@ class Agent:
             self._on_words(ev)
         elif isinstance(ev, Endpoint):
             self._on_endpoint(ev)
+        elif isinstance(ev, TurnScore):
+            self._on_score(ev)
 
     def _on_words(self, ev: Words) -> None:
         if any(start < self.answered_until for _, start, _ in ev.words):
@@ -377,6 +391,10 @@ class Agent:
         self.emit("caller_words", text=self.buf.text, final=ev.final)
         if self.speaking() and has_content(self.buf.text):
             self.content_since_sound = True
+            if (self.cfg.undo_unheard and self.undo
+                    and (self.reply.unheard() or self.sink.paused and self.unheard_at_sound)):
+                self._undo_turn()
+                return
             idx = first_content_index([w for w, _, _ in ev.words])
             t_word = ev.words[idx][1] if idx is not None else clock.now()
             self._barge_in(t_word)
@@ -398,18 +416,46 @@ class Agent:
             self.metrics.count("filler_only_wait")
             return
         state = trailing_state(text, self.state.makes_progress(text))
+        if self.sounded_unfinished and state != "incomplete":
+            state = "incomplete"
+            self.metrics.count("held_by_voice")
         extra = self.cfg.extra_wait(state)
         if state == "incomplete":
             self.metrics.count("held_for_more_speech")
         if ev.source not in ("browser", "enter") and (self.caller_speaking or self.buf.interim):
             # this is the end of earlier words, and the caller is already saying more
             extra = max(extra, self.cfg.more_words_ms / 1000)
+        endpoint = (clock.now(), extra)
+        if self.score_for is not None:
+            extra = max(extra, self.cfg.score_wait_ms / 1000)
         if extra <= 0:
             self._commit()
             return
         if self.cfg.speculative and has_content(text):
             self._start_spec(text)
         self.commit_task = asyncio.create_task(self._commit_after(extra))
+        self.endpoint = endpoint
+
+    def _on_score(self, ev: TurnScore) -> None:
+        """The voice can only make us wait longer: a "finished" score is right less often."""
+        if ev.t != self.score_for:
+            return  # the caller has spoken again, or the turn was already answered
+        self.score_for = None
+        self.sounded_unfinished = ev.finished < self.cfg.unfinished_below
+        self.emit("turn_score", finished=round(ev.finished, 2), unfinished=self.sounded_unfinished)
+        if self.endpoint is None:
+            return  # no turn end yet: _on_endpoint will use the score
+        t, extra = self.endpoint
+        longer = self.cfg.extra_wait("incomplete")
+        if self.sounded_unfinished and extra < longer:
+            extra = longer
+            self.metrics.count("held_by_voice")
+        self._cancel_commit()
+        left = t + extra - clock.now()
+        if left <= 0:
+            self._commit()
+        else:
+            self.commit_task = asyncio.create_task(self._commit_after(left))
 
     async def _commit_after(self, seconds: float) -> None:
         await clock.sleep(seconds)
@@ -417,6 +463,7 @@ class Agent:
         self._commit()
 
     def _cancel_commit(self) -> None:
+        self.endpoint = None
         if self.commit_task is not None:
             self.commit_task.cancel()
             self.commit_task = None
@@ -427,6 +474,7 @@ class Agent:
         if not text:
             return
         self._cancel_commit()
+        self.score_for, self.sounded_unfinished = None, False
         if self.spec_timer:
             self.spec_timer.cancel()
         self.buf.reset()
@@ -443,6 +491,7 @@ class Agent:
         self.log("caller", text)
         self.emit("caller_turn", text=text)
 
+        self.undo = (text, self.state.snapshot(), len(self.history))
         action = self.state.apply(text)
         self.emit("action", kind=action.kind, lang=action.lang, data=action.data)
         self.history.append({"role": "user", "content": text})
@@ -464,6 +513,23 @@ class Agent:
         self.reply = Reply(self, action, speech_end, now, tokens=tokens)
         self.notify()
 
+    def _undo_turn(self) -> None:
+        """We answered too early and nobody heard it: take the turn back and wait for the whole sentence."""
+        text, state, n_history = self.undo
+        self.undo = None
+        self.reply.undone = True
+        self.reply.cancel()
+        self.sink.stop()
+        if self.resume_task:
+            self.resume_task.cancel()
+        self.state.restore(state)
+        del self.history[n_history:]
+        self.metrics.turns.pop()
+        self.buf.finals.insert(0, text)
+        self.metrics.count("turn_undone")
+        self.log("event", f"caller went on, unheard answer to \"{text}\" dropped")
+        self.emit("turn_undone", text=text)
+
     def _barge_in(self, t_word: float) -> None:
         r = self.reply
         if r is None or r.done() or r.interrupted:
@@ -482,7 +548,9 @@ class Agent:
         self.emit("bargein", heard=r.spoken_text())
 
     def on_reply_finished(self, reply: Reply) -> None:
-        if reply.interrupted or reply.tts_failed:
+        if reply.undone:
+            pass
+        elif reply.interrupted or reply.tts_failed:
             heard = reply.spoken_text()
             if heard:  # keep the history honest: only what the caller actually heard
                 self.history.append({"role": "assistant", "content": heard + " ..."})

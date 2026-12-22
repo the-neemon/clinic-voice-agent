@@ -4,7 +4,8 @@ A voice agent loop (streaming speech-to-text, LLM, streaming text-to-speech) tha
 appointments at a made-up clinic, in English and Hindi. Hindi works in Devanagari or
 romanised script and callers can mix languages mid-sentence. Most of the work is in
 turn-taking: the agent stops when the caller interrupts, talks through "hmm" and "haan" and
-waits when the caller trails off on "umm". It goes quiet within about 60 ms of the caller
+waits when the caller trails off on "umm". If it does answer too early and the caller goes on,
+it takes the unheard answer back and treats both halves as one sentence. It goes quiet within about 60 ms of the caller
 making a sound and resumes if the sound was a cough. A slow LLM is covered by a short
 filler and a hedged backup request. Every stage is timed with p50 and p95. A browser
 demo draws each turn's latency as it happens.
@@ -40,7 +41,7 @@ python -m voice_agent chat                # you type as the caller. Typing while
 ```
 
 ```bash
-pytest -q                                 # 119 tests, about 50 s
+pytest -q                                 # 136 tests, about 80 s
 ```
 
 `sim` runs in real time by default so the timestamps read naturally. Add `--speed 0.25` to
@@ -141,8 +142,9 @@ flowchart LR
 ```
 
 The simulated caller, the browser and the live microphone all produce the same four events
-(`SpeechStarted`, `SpeechEnded`, `Words`, `Endpoint`), so the turn-taking code is the same in
-simulation and in a live call.
+(`SpeechStarted`, `SpeechEnded`, `Words`, `Endpoint`). The
+turn-taking code is therefore the same in simulation and in a live call. Real audio adds a
+fifth event, `TurnScore`.
 
 ### Turn-taking
 
@@ -153,6 +155,8 @@ simulation and in a live call.
 | ...and the words are only backchannels ("hmm", "okay", "haan", "accha", "जी", Telugu "sare") | Resumes where it paused. Nothing goes to the LLM. |
 | ...and no words come at all (a cough, a door, a voice in the room) | Resumes 250 ms after the sound ends, or after 1.5 s at most. After two such false alarms in a call it only lowers its volume. |
 | Caller pauses after "umm", "at", "and", "ko", "aur" | Treats the sentence as unfinished and waits about 1.2 s before answering. |
+| Caller's words look finished but the voice does not (a trained model scores it) | Waits about 1.2 s as well (`protected`, real audio only). |
+| Caller goes on before the answer to the first half was heard | Takes the turn back, a booking included. The two halves become one sentence and get one answer (`protected`). |
 | Caller pauses after something that answers the question ("tomorrow at 4 pm") | Answers at once. |
 | Caller says only "umm" | Waits. A thinking sound is never a reply. |
 | Caller says only "haan" while the agent is quiet | Treats it as an answer ("yes"), since that is what it means there. |
@@ -160,6 +164,25 @@ simulation and in a live call.
 The two kinds of "hmm" need opposite handling. A "hmm" while the agent speaks means "go on",
 so the agent keeps talking. An "umm" at the end of the caller's own sentence means "I'm not
 done", so the agent holds off on replying.
+
+#### Listening to how the caller stopped
+
+Word rules cannot hear intonation. When the caller goes quiet, `smart_turn.py` runs
+[Smart Turn v3.2](https://github.com/pipecat-ai/smart-turn) on the last 8 seconds of their
+audio. It is a small open model (8.7 MB, included in `models/`) that gives the probability
+that the turn is over. It runs locally in 40 to 130 ms on a laptop CPU. That overlaps with
+the wait for Deepgram's final words, so it adds no delay I could measure.
+
+The score is only used to wait longer. In my check a score under 0.3 nearly always meant the
+caller was not done, but a high score was often wrong. `VA_SMART_TURN=0` turns the model off.
+
+#### Taking a turn back
+
+The first sound of an answer comes about a second after the caller stops. A caller who
+pauses mid-sentence has often started again by then. The agent used to answer the second half
+as a turn of its own. Now it restores the booking state and the history from before the first
+half, joins the halves and answers once. This also fixes a real error. "Yes please", a pause,
+then "no wait, Friday instead" used to leave the wrong day booked.
 
 After a barge-in, the conversation history keeps only the words the caller actually heard,
 followed by "...". The LLM therefore does not assume the caller heard the rest of the reply.
@@ -237,6 +260,28 @@ clicks mixed in (`scripts/real_call.py --noise`, real Deepgram, mocked LLM):
 
 With real Groq (`gpt-oss-120b`, slower than the default) and ElevenLabs the noisy calls took
 p50 1269 ms over 7 answers, again with no false pauses.
+
+### Pauses in the middle of a sentence
+
+`scripts/pause_check.py` speaks 18 English and Hindi sentences through real Deepgram, whole
+and with a 0.8 s pause at each natural break (synthesised voice, mocked LLM and TTS):
+
+| Version | Split in two, English | Split in two, Hindi | Turn end after an unbroken sentence, p50 / p95 |
+|---|---|---|---|
+| word rules | 10 of 16 | 7 of 14 | 536 / 824 ms |
+| + Smart Turn | 10 of 16 | 5 of 14 | 513 / 910 ms |
+| + taking turns back | 1 of 16 | 0 of 14 | 513 / 781 ms |
+
+The undo does nearly all the work. The model alone helped a little in each of three runs (6,
+5 and 2 fewer splits out of 30) and part of that is Deepgram varying between runs. The undo
+cannot help once the caller has heard the answer start, so a pause of over a second still
+splits the sentence unless the words or the voice sounded unfinished.
+
+`scripts/turn_model_check.py` tests the model without the rest of the pipeline. With a voice
+I had not used to pick the threshold, the model lowered the share of 0.8 s pauses the agent
+would cut into from 64% to 43% in Hindi but only from 81% to 77% in English. These sentences
+are cut from fluent speech. People slow down before they stop to think, so real callers may
+give the model more to work with. I have not measured that.
 
 ### Simulated, to compare designs
 
@@ -339,11 +384,14 @@ voice_agent/
   metrics.py        p50 / p95
   audio_io.py       pausable playback: speaker, microphone, silent sink
   vad.py            voice activity detection (Silero, or energy as a fallback)
+  smart_turn.py     end-of-turn model: audio features, scoring in a thread
   web.py, web/      browser demo server and page
   providers/        mock, openai_compat, anthropic_llm, deepgram (STT + TTS), elevenlabs, hedge
   cli.py            sim, bench, chat, live, check, web
+models/             Smart Turn v3.2 and its licence (BSD 2-Clause, Daily)
 scripts/            real_call.py: spoken calls against real providers, timed by the caller
-tests/              119 tests
+                    turn_model_check.py, pause_check.py: pauses in the middle of a sentence
+tests/              136 tests
 results/            bench.md and a sample transcript
 ```
 

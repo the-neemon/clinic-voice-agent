@@ -33,8 +33,11 @@ about a second. Otherwise it waits another 250 ms.
 
 This has a cost. In the stress call, a 0.4 s pause after "on Thursday" gets taken as the end
 of the turn. The agent recovers because the caller keeps talking before any audio plays, so
-the only loss is one cancelled LLM call. A trained end-of-turn model that listens to the
-pitch at the end of the phrase would beat word rules here.
+the only loss is one cancelled LLM call. The agent takes the
+first half back and answers the whole sentence. In 30 spoken sentences with a 0.8 s pause,
+this lowered the number split into two turns from 17 to 1 without a slower turn end. I also
+tried a trained end-of-turn model (Smart Turn v3.2). It lowered that number only from 17 to
+15 by itself, so I use it only to wait longer when the voice sounds unfinished.
 
 ### 2. Start the LLM during the silence
 

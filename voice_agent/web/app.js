@@ -181,7 +181,7 @@ function onEvent(ev) {
       browserTTS = ev.browser_tts;
       document.body.dataset.fillerMs = ev.filler_ms || "";
       $("meta").textContent = `LLM ${ev.llm} · TTS ${ev.tts}${ev.browser_tts ? " (spoken by the browser)" : ""} · ` +
-        `STT ${ev.stt} · VAD ${ev.vad} · preset ${ev.preset}`;
+        `STT ${ev.stt} · VAD ${ev.vad} · end of turn ${ev.smart_turn ? "Smart Turn + words" : "words"} · preset ${ev.preset}`;
       break;
     case "log": addLog(ev.who, ev.msg); break;
     case "audio": audioControl(ev.action); break;
@@ -191,8 +191,10 @@ function onEvent(ev) {
     case "caller_turn": lastCaller = ev.text; $("interim").textContent = ""; break;
     case "caller_words": if (!ev.final) $("interim").textContent = ev.text; break;
     case "vad": $("vad").textContent = ev.speaking ? "speaking" : "quiet"; $("vad").className = ev.speaking ? "on" : ""; break;
+    case "turn_score": if (ev.unfinished) addMarker("backchannel", `sounded unfinished (score ${ev.finished}), waiting for more`); break;
     case "turn_timing": addTurn(ev); break;
     case "bargein": addMarker("bargein", `barge-in: agent stopped after "${ev.heard || "..."}"`); break;
+    case "turn_undone": addMarker("resume", `caller went on after "${ev.text}": unheard answer dropped, sentence rejoined`); break;
     case "backchannel": addMarker("backchannel", `"${ev.text}" heard as a backchannel, agent kept talking`); break;
     case "resume": if (ev.reason === "false_interruption_recovered") addMarker("resume", "noise, not words: agent resumed"); break;
     case "stats": renderStats(ev); break;

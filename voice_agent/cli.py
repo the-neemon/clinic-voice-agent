@@ -150,6 +150,7 @@ def _speaker_or_null(speak: bool):
 async def cmd_live(args) -> int:
     from .audio_io import MicSource, SpeakerSink
     from .providers.deepgram import DeepgramSTT
+    from .smart_turn import TurnListener, load_smart_turn
     from .vad import VoiceActivity, tee_with_vad
 
     rng = random.Random(SEED)
@@ -167,7 +168,9 @@ async def cmd_live(args) -> int:
     try:
         # local VAD: faster than Deepgram's own speech events, and it still works in a noisy room
         vad = VoiceActivity(hangover_ms=cfg.stt_endpoint_ms)
-        await stt.run(tee_with_vad(mic.frames(), agent.events, vad, stt), agent.events)
+        model = load_smart_turn() if cfg.smart_turn else None
+        listener = TurnListener(model, agent) if model else None
+        await stt.run(tee_with_vad(mic.frames(), agent.events, vad, stt, listener), agent.events)
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:

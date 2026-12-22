@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 results/turns.jsonl
 results/check_tts.wav
+results/turn_clips_*.pkl

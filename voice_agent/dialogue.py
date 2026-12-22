@@ -175,10 +175,10 @@ def parse_time(text: str, expecting_time: bool = False) -> tuple[int, int] | Non
 
 
 def parse_dept(text: str) -> str | None:
-    toks = set(tokens(text))
-    for dept, (keys, _) in DEPARTMENTS.items():
-        if toks & keys:
-            return dept
+    for tok in reversed(tokens(text)):  # the last mention wins, as for days
+        for dept, (keys, _) in DEPARTMENTS.items():
+            if tok in keys:
+                return dept
     return None
 
 
@@ -307,12 +307,23 @@ class BookingState:
 
     def preview(self, text: str) -> tuple[Action, str]:
         """Same as apply but on a copy, for speculative LLM calls. Returns (action, LLM note)."""
+        clone = self.snapshot()
+        action = clone.apply(text)
+        return action, clone.note(action)
+
+    def snapshot(self) -> "BookingState":
         clone = copy.copy(self)
         clone.clinic = copy.copy(self.clinic)
         clone.clinic.taken = set(self.clinic.taken)
         clone.clinic.bookings = list(self.clinic.bookings)
-        action = clone.apply(text)
-        return action, clone.note(action)
+        return clone
+
+    def restore(self, snap: "BookingState") -> None:
+        """Forget everything since the snapshot, bookings included."""
+        clinic = self.clinic
+        clinic.__dict__.update(snap.clinic.__dict__)
+        self.__dict__.update(snap.__dict__)
+        self.clinic = clinic
 
     def makes_progress(self, text: str) -> bool:
         """Would this utterance answer what we just asked? Used by the endpointer."""

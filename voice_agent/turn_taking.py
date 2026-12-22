@@ -89,6 +89,10 @@ class TurnConfig:
     more_words_ms: int = 1500         # turn end reported while the caller is already talking again: wait for words
     max_false_pauses: int = 2         # pause mode: after this many pauses for nothing, only duck (noisy room)
     filler_after_ms: int | None = None  # play a short "okay," if the caller has waited this long since speaking
+    smart_turn: bool = False          # also listen to HOW the caller stopped (real audio only)
+    unfinished_below: float = 0.3     # a lower score means "still talking", whatever the words say
+    score_wait_ms: int = 150          # hold a finished turn at most this long for a late score
+    undo_unheard: bool = False        # caller goes on before our answer is heard: rejoin the two halves
     hedge_ms: int | None = None       # start a backup LLM if the first has sent no token by then
 
     def extra_wait(self, state: str) -> float:
@@ -107,7 +111,8 @@ PRESETS = {
     "tuned": TurnConfig(stt_endpoint_ms=250, adaptive=True, speculative=True, first_chunk_words=4),
     # tail protection: pause instantly on caller sound, filler when slow, hedged LLM
     "protected": TurnConfig(stt_endpoint_ms=250, adaptive=True, speculative=True, first_chunk_words=4,
-                            interrupt_mode="pause", filler_after_ms=1200, hedge_ms=600),
+                            interrupt_mode="pause", filler_after_ms=1200, hedge_ms=600,
+                            smart_turn=True, undo_unheard=True),
 }
 
 

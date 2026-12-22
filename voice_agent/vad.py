@@ -122,10 +122,14 @@ class VoiceActivity:
         return events
 
 
-async def tee_with_vad(frames, events_queue, vad: VoiceActivity, stt):
+async def tee_with_vad(frames, events_queue, vad: VoiceActivity, stt, listener=None):
     """Pass audio frames through unchanged. VAD events go to the agent, ends of speech to the STT too."""
     async for frame in frames:
+        if listener:
+            listener.feed(frame)
         for ev in vad.feed(frame):
+            if listener and isinstance(ev, SpeechEnded):
+                ev = listener.score(ev)
             await events_queue.put(ev)
             if isinstance(ev, SpeechEnded):
                 await stt.finalize()

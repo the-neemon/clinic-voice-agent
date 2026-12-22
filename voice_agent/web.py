@@ -25,6 +25,7 @@ from .audio_io import TimedSink
 from .events import Endpoint, SpeechEnded, Words
 from .metrics import Metrics
 from .providers import ProviderError, make_llm, make_tts
+from .smart_turn import TurnListener, load_smart_turn
 from .turn_taking import PRESETS
 from .vad import VoiceActivity
 
@@ -108,6 +109,8 @@ async def session(ws) -> None:
                   log=lambda who, msg: send({"type": "log", "who": who, "msg": msg}))
     agent.on_event.append(send)
     vad = VoiceActivity(hangover_ms=cfg.stt_endpoint_ms)
+    model = load_smart_turn() if cfg.smart_turn else None
+    listener = TurnListener(model, agent) if model else None
     endpointer = BrowserEndpointer(agent, vad, cfg.stt_endpoint_ms)
     audio_q: asyncio.Queue = asyncio.Queue()
 
@@ -116,7 +119,8 @@ async def session(ws) -> None:
             yield f
 
     send({"type": "config", "llm": llm.name, "tts": tts.name, "stt": stt_mode, "preset": preset,
-          "vad": vad.detector.name, "browser_tts": tts.name == "mock", "filler_ms": cfg.filler_after_ms})
+          "vad": vad.detector.name, "smart_turn": listener is not None,
+          "browser_tts": tts.name == "mock", "filler_ms": cfg.filler_after_ms})
 
     async def run_agent():
         try:
@@ -138,7 +142,11 @@ async def session(ws) -> None:
     try:
         async for msg in ws:
             if isinstance(msg, bytes):
+                if listener:
+                    listener.feed(msg)
                 for ev in vad.feed(msg):
+                    if listener and isinstance(ev, SpeechEnded):
+                        ev = listener.score(ev)
                     await agent.events.put(ev)
                     if isinstance(ev, SpeechEnded):
                         if stt:
@@ -189,6 +197,7 @@ def _serve_file(connection, request):
 async def serve(host: str = "127.0.0.1", port: int = 8765) -> None:
     from websockets.asyncio.server import serve as ws_serve
 
+    load_smart_turn()  # now, not during the first call
     # Browsers send the page's origin. Refusing others stops any website the user has open from
     # connecting here and spending their API credit. None: scripts, which send no origin.
     origins = [f"http://{h}:{port}" for h in {"localhost", "127.0.0.1", host}] + [None]
