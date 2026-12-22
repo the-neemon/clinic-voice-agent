@@ -40,7 +40,7 @@ python -m voice_agent chat                # you type as the caller. Typing while
 ```
 
 ```bash
-pytest -q                                 # 93 tests, about 50 s
+pytest -q                                 # 94 tests, about 50 s
 ```
 
 `sim` runs in real time by default so the timestamps read naturally. Add `--speed 0.25` to
@@ -61,7 +61,7 @@ transcript events as they arrive.
 | Stage | Provider | Key | Notes |
 |---|---|---|---|
 | STT | `deepgram` | `DEEPGRAM_API_KEY` | WebSocket streaming, `nova-3`, `language=multi` (English + Hindi with code switching) |
-| LLM | `groq` | `GROQ_API_KEY` | default `llama-3.1-8b-instant`, the fastest free option |
+| LLM | `groq` | `GROQ_API_KEY` | default `qwen/qwen3.8-27b` with thinking off, the fastest of the free models I tried |
 | LLM | `gemini` | `GEMINI_API_KEY` | default `gemini-2.5-flash-lite`, free tier |
 | LLM | `openai` | `OPENAI_API_KEY` | default `gpt-4.1-mini` |
 | LLM | `openrouter` | `OPENROUTER_API_KEY` | any model it hosts |
@@ -72,6 +72,12 @@ transcript events as they arrive.
 
 Any model can be overridden with `VA_LLM_MODEL`. Any other OpenAI-compatible endpoint works
 through `VA_LLM_BASE_URL`.
+
+Groq's free tier allowed 10 requests a minute and 100 a day per model when I ran this
+(December 2026). A real call used about two requests per turn, so a day's allowance is
+roughly ten short calls. Each model has its own allowance, so a second model on the same key
+works as the backup: `VA_LLM_BACKUP=groq:openai/gpt-oss-20b`. When both run out, the agent
+says its prepared lines.
 
 Then:
 
@@ -175,13 +181,43 @@ for one, so "I need to do a checkup" is not read as 2 o'clock.
 
 ## Latency
 
-Medians assumed for the mocked providers: STT finalisation 120 ms, LLM first token 350 ms,
-TTS first audio 200 ms, all with long right tails. On top of that, 4% of LLM calls stall for
-an extra 1.5 s, the way hosted APIs occasionally do under load. These are typical published
-figures for fast hosted providers. I assumed them and did not measure them. Run `check` with
-real keys to get the real numbers for your network.
+### Measured with real providers
 
-### Per stage, `protected` configuration (200 calls)
+`scripts/real_call.py` phones the web server with spoken audio. Deepgram, Groq and ElevenLabs
+are all real. The time is taken on the caller's side, from the last voiced audio sent to the
+first agent audio received. Four calls in English and Hindi, 9 answers, from a laptop on home
+wifi on 22 December 2026:
+
+| | p50 ms | p95 ms |
+|---|---|---|
+| **caller's last sound to first agent sound** | **955** | **1496** |
+
+That is a small sample, so read the p95 as the slowest answer seen. The stages below come
+from other runs on the same day, since the Groq allowance did not stretch to one long run:
+
+| Stage | p50 ms | p95 ms | Source |
+|---|---|---|---|
+| turn ended after the last word | 425 | 781 | spoken calls with real Deepgram, 7 turns |
+| LLM first token | 235 | 519 | the 10 scripted calls, 20 turns, speculation hits included |
+| TTS first audio | 207 | 452 | the 10 scripted calls, 36 chunks |
+
+All 10 scripted calls passed with the real LLM and TTS. In 6 of their 26 turns Groq's
+free-tier limit was hit and the agent used its prepared line.
+
+The agent's own figures, also shown in the browser, read about 200 ms lower than the caller's.
+Deepgram places the end of a word slightly after the voice stops.
+
+### Simulated, to compare designs
+
+The rest of this section uses mocked providers, because comparing six configurations takes
+1200 calls. Medians assumed for the mocked providers: STT finalisation 120 ms, LLM first token 350 ms,
+TTS first audio 200 ms, all with long right tails. On top of that, 4% of LLM calls stall for
+an extra 1.5 s, the way hosted APIs occasionally do under load. I assumed
+these figures before I had keys. The LLM and TTS turned out close to them. Deepgram did not:
+with 250 ms endpointing the turn ends about 600 ms after the last sound, where the
+simulation assumes about 370 ms.
+
+#### Per stage, `protected` configuration (200 calls)
 
 | Stage | p50 ms | p95 ms | Measures |
 |---|---|---|---|
@@ -194,7 +230,7 @@ real keys to get the real numbers for your network.
 | quiet | 53 | 101 | caller starts an interruption to agent silent |
 | bargein | 395 | 516 | caller's first real word to the reply cancelled |
 
-### What each change buys (`python -m voice_agent bench`)
+#### What each change buys (`python -m voice_agent bench`)
 
 Each row adds one change to the row above it. The simulation runs on a real event loop, so
 p50 moves by tens of ms and p95 by 100 ms or more between runs. The raw output is in
@@ -275,15 +311,15 @@ voice_agent/
   web.py, web/      browser demo server and page
   providers/        mock, openai_compat, anthropic_llm, deepgram (STT + TTS), elevenlabs, hedge
   cli.py            sim, bench, chat, live, check, web
-tests/              93 tests
+scripts/            real_call.py: spoken calls against real providers, timed by the caller
+tests/              94 tests
 results/            bench.md and a sample transcript
 ```
 
 ## Limits and next steps
 
-- I have not run the real providers end to end, since I tested without paid keys. The clients
-  are tested against fake servers that use each vendor's wire format. `check` is the first
-  thing to run with real keys.
+- The real calls used synthesised callers. I have not measured human voices, phone audio or
+  background noise.
 - Chrome's recogniser gives no word times, so the browser demo takes the end of speech from
   voice activity on the microphone. Barge-in times in that mode still start when the text
   arrives, so they look shorter than they are.

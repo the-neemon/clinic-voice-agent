@@ -21,7 +21,8 @@ def make_llm(name: str | None, rng: random.Random, hedge_ms: int | None = None, 
 
 
 def _make_one(name: str | None, rng: random.Random):
-    name = name or os.environ.get("VA_LLM", "mock")
+    # "groq" or "groq:some-model"
+    name, _, model = (name or os.environ.get("VA_LLM", "mock")).partition(":")
     if name == "mock":
         from .mock import MockLLM
         return MockLLM(rng)
@@ -31,7 +32,7 @@ def _make_one(name: str | None, rng: random.Random):
     from .openai_compat import PRESETS, OpenAICompatLLM
     if name not in PRESETS:
         raise ProviderError(f"unknown LLM '{name}', choose from {LLM_CHOICES}")
-    return OpenAICompatLLM(name)
+    return OpenAICompatLLM(name, model=model or None)
 
 
 def make_tts(name: str | None, rng: random.Random):

@@ -41,7 +41,7 @@ def test_openai_compat_streams_tokens():
     assert seen["url"] == "https://api.groq.com/openai/v1/chat/completions"
     assert seen["auth"] == "Bearer gsk_test"
     body = seen["body"]
-    assert body["stream"] is True and body["model"] == "llama-3.1-8b-instant"
+    assert body["stream"] is True and body["model"] == "qwen/qwen3.8-27b"
     assert body["messages"][0]["role"] == "system" and "Next step: ask day" in body["messages"][0]["content"]
     assert body["messages"][1:] == MSGS
 
@@ -196,3 +196,32 @@ def test_deepgram_stt_against_fake_websocket_server():
     for param in ["model=nova-3", "language=multi", "interim_results=true", "endpointing=300", "vad_events=true",
                   "encoding=linear16", "sample_rate=16000"]:
         assert param in seen["path"]
+
+
+def test_deepgram_word_times_allow_for_audio_queued_while_connecting():
+    from websockets.asyncio.server import serve
+
+    from voice_agent import clock
+
+    async def fake_deepgram(ws):
+        async for msg in ws:
+            if not isinstance(msg, bytes):
+                await ws.send(json.dumps({"type": "Results", "is_final": True, "channel": {"alternatives": [
+                    {"transcript": "yes", "words": [{"word": "yes", "start": 0.8, "end": 1.0}]}]}}))
+                await ws.close()
+
+    async def main():
+        async with serve(fake_deepgram, "127.0.0.1", 0) as server:
+            stt = DeepgramSTT(300, api_key="dg_test",
+                              url=f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}/v1/listen")
+
+            async def frames():          # one second of audio already waiting, sent in a burst
+                for _ in range(50):
+                    yield b"\x00" * 640
+
+            q: asyncio.Queue = asyncio.Queue()
+            await asyncio.wait_for(stt.run(frames(), q), 5)
+            return clock.now() - q.get_nowait().words[-1][2]
+
+    # the word ended with the last frame, so just now; it used to come out a second in the future
+    assert 0 <= asyncio.run(main()) < 0.3

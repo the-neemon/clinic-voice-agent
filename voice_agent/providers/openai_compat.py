@@ -13,13 +13,20 @@ from .base import ProviderError
 
 # name: (base url, env var holding the key, default model, name of the max-tokens field)
 PRESETS = {
-    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "llama-3.1-8b-instant", "max_tokens"),
+    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "qwen/qwen3.8-27b", "max_tokens"),
     "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY", "gpt-4.1-mini", "max_completion_tokens"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "GEMINI_API_KEY",
                "gemini-2.5-flash-lite", "max_tokens"),
     "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
                    "meta-llama/llama-3.1-8b-instruct", "max_tokens"),
     "ollama": ("http://localhost:11434/v1", None, "llama3.2:3b", "max_tokens"),
+}
+
+# Reasoning models think before the first word. Turn that off or down, it is all latency here.
+MODEL_OPTIONS = {
+    "qwen/qwen3.8-27b": {"reasoning_effort": "none"},
+    "openai/gpt-oss-20b": {"reasoning_effort": "low", "max_tokens": 300},  # its thinking counts as output
+    "openai/gpt-oss-120b": {"reasoning_effort": "low", "max_tokens": 300},
 }
 
 
@@ -54,6 +61,7 @@ class OpenAICompatLLM:
             self.max_field: 150,  # one or two spoken sentences
             # the per-turn note goes in the system message: every vendor accepts that shape
             "messages": [{"role": "system", "content": SYSTEM_PROMPT + note}, *messages],
+            **(MODEL_OPTIONS.get(self.model, {}) if self.name == "groq" else {}),
         }
 
     async def stream(self, messages: list[dict], note: str, action: Action):

@@ -10,7 +10,7 @@ import httpx
 from .base import SAMPLE_RATE, ProviderError, even_bytes
 
 BASE_URL = "https://api.elevenlabs.io"
-DEFAULT_VOICE = "21m00Tcm4TlvDq8ikWAM"
+DEFAULT_VOICE = "EXAVITQu4vr4xnSDxMaL"  # Sarah, a premade voice: the free tier refuses library voices
 
 
 class ElevenLabsTTS:

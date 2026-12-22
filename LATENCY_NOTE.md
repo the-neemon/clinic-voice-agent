@@ -1,12 +1,14 @@
 # Getting to about one second
 
+With real Deepgram, Groq and ElevenLabs, the time from the caller's last sound to the agent's
+first sound was p50 0.96 s over 9 spoken turns. The slowest took 1.5 s. The comparisons below
+need far more calls than that, so they come from simulation.
+
 In the `protected` configuration, the time from the caller going quiet to the agent's first
 audio is p50 0.98 s and p95 1.45 s over 200 simulated calls. Almost no caller waits more
 than 1.2 s for some sound from the agent (first-sound p95 1.21 s). The `baseline`
 configuration, with the usual defaults, is p50 1.29 s and p95 1.98 s. The providers are
-mocked with typical published latencies. On top of that, 4% of LLM calls stall for an extra 1.5 s. These
-numbers show where the time goes in the pipeline. They say nothing about how fast a given
-vendor is.
+mocked with assumed latencies. On top of that, 4% of LLM calls stall for an extra 1.5 s.
 
 Where the time goes in the baseline (p50, one turn):
 
@@ -24,7 +26,7 @@ finished. No model is involved in it.
 
 ### 1. Endpoint silence: 500 ms down to 250 ms, with a longer wait only when the sentence sounds unfinished
 
-Measured saving: about 230 ms at p50 (1292 to 1065 ms). After 250 ms of silence, the agent
+Simulated saving: about 230 ms at p50 (1292 to 1065 ms). After 250 ms of silence, the agent
 looks at how the sentence ended. If it answers what was asked ("tomorrow at 4 pm"), it
 replies now. If it ends on a filler or a connecting word ("umm", "at", "ko", "aur"), it waits
 about a second. Otherwise it waits another 250 ms.
@@ -57,8 +59,9 @@ then hears something within about 1.2 s on 95% of turns, even when the LLM stall
 
 ### 5. A faster LLM close to the caller
 
-This is the remaining big lever, worth roughly 200 to 300 ms. Slot filling does not need a
-large model: Groq's Llama 3.1 8B or a 1 to 3 B model hosted in India would do. The region
+Worth roughly 200 ms against the simulated 350 ms. Slot filling does not need a
+large model. Of three free Groq models, Qwen 27B with thinking off gave its first word in
+about 120 ms and the two that always think took over 400 ms. The region
 matters as much as the model because p95 is mostly network tail. The booking decisions live
 in code, so the prompt stays around 200 tokens and the reply is one sentence.
 
@@ -67,8 +70,9 @@ in code, so the prompt stays around 200 tokens and the reply is one sentence.
 The greeting, "which day would you like" and the read-back can be synthesised ahead of time
 for each language, which takes TTS out of those turns completely.
 
-With 1 to 4 in place the measured p50 is just under one second. Adding 5 should bring p50 to
-about 0.7 to 0.8 s and p95 under about 1.1 s.
+The real calls had 1 to 5 in place and still took 0.96 s, because Deepgram ended turns about
+600 ms after the caller's last sound, some 240 ms later than the simulation assumes. The end
+of the turn is therefore still the first place to look for more time.
 
 ## What I would not cut
 

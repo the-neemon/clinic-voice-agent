@@ -14,7 +14,7 @@ import httpx
 
 from .. import clock
 from ..events import Endpoint, SpeechStarted, Words
-from .base import SAMPLE_RATE, ProviderError, even_bytes
+from .base import BYTES_PER_SECOND, SAMPLE_RATE, ProviderError, even_bytes
 
 STT_URL = "wss://api.deepgram.com/v1/listen"
 TTS_URL = "https://api.deepgram.com/v1/speak"
@@ -52,11 +52,16 @@ class DeepgramSTT:
 
         uri = f"{self.url}?{urlencode(self.params)}"
         async with connect(uri, additional_headers={"Authorization": f"Token {self.key}"}) as ws:
-            t0 = clock.now()  # audio offset 0 == this moment (frames are sent in real time)
+            t0, sent = clock.now(), 0.0  # t0: when the first audio was captured
 
             async def send():
+                nonlocal t0, sent
                 try:
                     async for frame in frames:
+                        # Audio that queued up while we connected goes out in a burst, so it began
+                        # before now. Without this every word would be timed that much too late.
+                        sent += len(frame) / BYTES_PER_SECOND
+                        t0 = min(t0, clock.now() - sent)
                         await ws.send(frame)
                 finally:
                     try:  # tell Deepgram to flush the last words and close

@@ -242,11 +242,16 @@ async def cmd_check(args) -> int:
 
             q: asyncio.Queue = asyncio.Queue()
             t = time.perf_counter()
+
+            async def show():
+                while (ev := await q.get()) is not None:
+                    print(f"  +{1000 * (time.perf_counter() - t):5.0f} ms  {type(ev).__name__}: "
+                          f"{getattr(ev, 'text', '')} {'(final)' if getattr(ev, 'final', False) else ''}")
+
+            shower = asyncio.create_task(show())
             await asyncio.wait_for(DeepgramSTT(300).run(frames(), q), timeout=30)
-            while not q.empty():
-                ev = q.get_nowait()
-                print(f"  +{1000 * (time.perf_counter() - t):5.0f} ms  {type(ev).__name__}: "
-                      f"{getattr(ev, 'text', '')} {'(final)' if getattr(ev, 'final', False) else ''}")
+            await q.put(None)
+            await shower
         except Exception as e:
             ok = False
             print(f"  FAILED: {type(e).__name__}: {e}")
