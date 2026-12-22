@@ -8,13 +8,14 @@ Key: DEEPGRAM_API_KEY. Free tier credit is enough for many test calls.
 import asyncio
 import json
 import os
+from collections import deque
 from urllib.parse import urlencode
 
 import httpx
 
 from .. import clock
 from ..events import Endpoint, SpeechStarted, Words
-from .base import BYTES_PER_SECOND, SAMPLE_RATE, ProviderError, even_bytes
+from .base import BYTES_PER_SECOND, SAMPLE_RATE, ProviderError, even_bytes, http_client
 
 STT_URL = "wss://api.deepgram.com/v1/listen"
 TTS_URL = "https://api.deepgram.com/v1/speak"
@@ -45,6 +46,16 @@ class DeepgramSTT:
             "vad_events": "true" if vad_events else "false",
             "smart_format": "true",          # "four pm" -> "4 PM", easier to parse
         }
+        self.ws = None
+
+    async def finalize(self) -> None:
+        """Our own VAD heard the caller stop: get the last words now and end the turn.
+
+        Deepgram's silence detection does not fire when the room is noisy, and its fallback
+        takes over two seconds.
+        """
+        if self.ws is not None:
+            await self.ws.send(json.dumps({"type": "Finalize"}))
 
     async def run(self, frames, out: asyncio.Queue) -> None:
         """Stream audio frames up, push SpeechStarted / Words / Endpoint into `out`."""
@@ -52,16 +63,13 @@ class DeepgramSTT:
 
         uri = f"{self.url}?{urlencode(self.params)}"
         async with connect(uri, additional_headers={"Authorization": f"Token {self.key}"}) as ws:
-            t0, sent = clock.now(), 0.0  # t0: when the first audio was captured
+            self.ws = ws
+            audio = AudioClock()
 
             async def send():
-                nonlocal t0, sent
                 try:
                     async for frame in frames:
-                        # Audio that queued up while we connected goes out in a burst, so it began
-                        # before now. Without this every word would be timed that much too late.
-                        sent += len(frame) / BYTES_PER_SECOND
-                        t0 = min(t0, clock.now() - sent)
+                        audio.sent(len(frame) / BYTES_PER_SECOND, clock.now())
                         await ws.send(frame)
                 finally:
                     try:  # tell Deepgram to flush the last words and close
@@ -74,17 +82,43 @@ class DeepgramSTT:
                 async for raw in ws:
                     if isinstance(raw, bytes):
                         continue
-                    for ev in parse_message(json.loads(raw), t0):
+                    for ev in parse_message(json.loads(raw), audio.time_of):
                         await out.put(ev)
             finally:
+                self.ws = None
                 sender.cancel()
 
 
-def parse_message(msg: dict, t0: float) -> list:
+class AudioClock:
+    """When was the audio at a given position in the stream captured?
+
+    Not simply start + position. Audio queued while we connect goes out in a burst, so it is older
+    than the moment we send it, and a microphone that stalls makes everything after it later.
+    A piece of audio was captured no later than any audio after it was sent, minus the audio
+    between the two, so the earliest of those is the answer.
+    """
+    KEEP = 1500  # frames, 30 s
+
+    def __init__(self):
+        self.position = 0.0
+        self.frames: deque[tuple[float, float]] = deque(maxlen=self.KEEP)  # (end position, start time estimate)
+
+    def sent(self, seconds: float, now: float) -> None:
+        self.position += seconds
+        self.frames.append((self.position, now - self.position))
+
+    def time_of(self, position: float) -> float:
+        later = [start for end, start in self.frames if end >= position - 1e-6]
+        if not later:
+            later = [self.frames[-1][1]] if self.frames else [clock.now() - position]
+        return position + min(later)
+
+
+def parse_message(msg: dict, time_of) -> list:
     """Map one Deepgram message onto our events. Times are converted to the shared clock."""
     kind = msg.get("type")
     if kind == "SpeechStarted":
-        return [SpeechStarted(t0 + float(msg.get("timestamp", 0.0)))]
+        return [SpeechStarted(time_of(float(msg.get("timestamp", 0.0))))]
     if kind == "UtteranceEnd":
         return [Endpoint(source="utterance_end")]
     if kind != "Results":
@@ -92,13 +126,15 @@ def parse_message(msg: dict, t0: float) -> list:
     alts = msg.get("channel", {}).get("alternatives") or [{}]
     alt = alts[0]
     text = alt.get("transcript", "").strip()
-    words = [(w.get("punctuated_word") or w.get("word", ""), t0 + w["start"], t0 + w["end"])
+    words = [(w.get("punctuated_word") or w.get("word", ""), time_of(w["start"]), time_of(w["end"]))
              for w in alt.get("words", [])]
     events: list = []
     if text:
         events.append(Words(text, bool(msg.get("is_final")), words))
     if msg.get("speech_final"):
         events.append(Endpoint(source="speech_final"))
+    elif msg.get("from_finalize"):
+        events.append(Endpoint(source="vad"))
     return events
 
 
@@ -111,7 +147,7 @@ class DeepgramTTS:
         self.key = _key(api_key)
         self.voice = voice or os.environ.get("VA_TTS_VOICE", "aura-2-thalia-en")
         self.url = url
-        self.client = client or httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0))
+        self.client = client or http_client()
 
     async def warmup(self) -> None:
         try:

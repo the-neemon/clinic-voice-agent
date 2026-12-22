@@ -40,7 +40,7 @@ python -m voice_agent chat                # you type as the caller. Typing while
 ```
 
 ```bash
-pytest -q                                 # 94 tests, about 50 s
+pytest -q                                 # 103 tests, about 50 s
 ```
 
 `sim` runs in real time by default so the timestamps read naturally. Add `--speed 0.25` to
@@ -115,8 +115,8 @@ Turns over 1 s are marked red. An orange tick shows where a filler covered a slo
 Barge-ins, backchannels the agent talked through and noises it recovered from appear under
 the turn they happened in. The p50/p95 table under the bars updates during the call.
 
-The server runs WebRTC voice activity detection on the microphone audio. With headphones,
-tick the headphones box and any sound pauses the agent at once. On speakers the microphone
+The server runs Silero voice activity detection on the microphone audio. With headphones,
+tick the headphones box and any speech pauses the agent at once. On speakers the microphone
 also hears the agent, so sound alone cannot be trusted. The agent then waits for real words
 and drops any that match its own speech.
 
@@ -148,10 +148,10 @@ simulation and in a live call.
 
 | Situation | What the agent does |
 |---|---|
-| Caller makes any sound while the agent talks (headphones) | Pauses within about 60 ms (`protected`), or lowers its volume (the other presets). No words needed yet. |
+| Caller starts speaking while the agent talks (headphones) | Pauses within about 60 to 130 ms (`protected`), or lowers its volume (the other presets). No words needed yet. |
 | ...and the words are real ("no wait", "Tuesday", "नहीं") | Stops talking and cancels the LLM and TTS calls in flight (barge-in). |
 | ...and the words are only backchannels ("hmm", "okay", "haan", "accha", "जी", Telugu "sare") | Resumes where it paused. Nothing goes to the LLM. |
-| ...and no words come at all (a cough, a door, a voice in the room) | Resumes 250 ms after the sound ends, or after 1.5 s at most. |
+| ...and no words come at all (a cough, a door, a voice in the room) | Resumes 250 ms after the sound ends, or after 1.5 s at most. After two such false alarms in a call it only lowers its volume. |
 | Caller pauses after "umm", "at", "and", "ko", "aur" | Treats the sentence as unfinished and waits about 1.2 s before answering. |
 | Caller pauses after something that answers the question ("tomorrow at 4 pm") | Answers at once. |
 | Caller says only "umm" | Waits. A thinking sound is never a reply. |
@@ -207,6 +207,26 @@ free-tier limit was hit and the agent used its prepared line.
 The agent's own figures, also shown in the browser, read about 200 ms lower than the caller's.
 Deepgram places the end of a word slightly after the voice stops.
 
+### Background noise
+
+The first call with a person on the microphone was much worse: the agent paused 18 times for
+sounds that were not words and took about 3 s to answer. Two things caused it. The WebRTC
+voice detector I used at first takes taps and rustles for speech. Deepgram's silence detection
+also stops working in a noisy room, which leaves its slower fallback to end the turn. The
+agent now uses Silero, a small neural network trained on speech, and ends the turn itself by
+telling Deepgram to finalise when Silero hears the caller stop.
+
+I replayed the same three spoken calls through both versions with a fan, thumps and key
+clicks mixed in (`scripts/real_call.py --noise`, real Deepgram, mocked LLM):
+
+| | False pauses | Caller's last sound to first agent sound, p50 |
+|---|---|---|
+| before | 49 | 1516 ms |
+| after | 0 | 1402 ms |
+
+With real Groq (`gpt-oss-120b`, slower than the default) and ElevenLabs the noisy calls took
+p50 1269 ms over 7 answers, again with no false pauses.
+
 ### Simulated, to compare designs
 
 The rest of this section uses mocked providers, because comparing six configurations takes
@@ -247,7 +267,7 @@ p50 moves by tens of ms and p95 by 100 ms or more between runs. The raw output i
 
 `protected` leaves the median alone and works on the tail and on interruptions:
 
-- **Pause on sound.** Voice activity fires about 60 ms after the caller starts. Waiting for a
+- **Pause on sound.** Voice activity fires about 60 to 130 ms after the caller starts. Waiting for a
   recognised word takes about 400 ms. Pausing on the sound makes the agent go quiet six times
   sooner. If no words follow, it resumes from where it stopped. 20 test calls include a cough
   during the read-back and all 20 resume.
@@ -307,19 +327,19 @@ voice_agent/
   chunker.py        splits streaming LLM text for TTS
   metrics.py        p50 / p95
   audio_io.py       pausable playback: speaker, microphone, silent sink
-  vad.py            voice activity detection (WebRTC, or energy as a fallback)
+  vad.py            voice activity detection (Silero, or energy as a fallback)
   web.py, web/      browser demo server and page
   providers/        mock, openai_compat, anthropic_llm, deepgram (STT + TTS), elevenlabs, hedge
   cli.py            sim, bench, chat, live, check, web
 scripts/            real_call.py: spoken calls against real providers, timed by the caller
-tests/              94 tests
+tests/              103 tests
 results/            bench.md and a sample transcript
 ```
 
 ## Limits and next steps
 
-- The real calls used synthesised callers. I have not measured human voices, phone audio or
-  background noise.
+- The timed calls used synthesised callers and synthetic noise. I have not measured phone
+  audio. Other people talking near the microphone still count as speech.
 - Chrome's recogniser gives no word times, so the browser demo takes the end of speech from
   voice activity on the microphone. Barge-in times in that mode still start when the text
   arrives, so they look shorter than they are.

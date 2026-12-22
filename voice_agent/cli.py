@@ -150,7 +150,7 @@ def _speaker_or_null(speak: bool):
 async def cmd_live(args) -> int:
     from .audio_io import MicSource, SpeakerSink
     from .providers.deepgram import DeepgramSTT
-    from .vad import tee_with_vad
+    from .vad import VoiceActivity, tee_with_vad
 
     rng = random.Random(SEED)
     cfg = PRESETS[args.preset]
@@ -159,17 +159,15 @@ async def cmd_live(args) -> int:
     agent = Agent(llm=make_llm(args.llm, rng, cfg.hedge_ms, metrics), tts=make_tts(args.tts, rng),
                   sink=SpeakerSink(), cfg=cfg, metrics=metrics, today=date.today(),
                   log=lambda who, msg: _print(f"  {who:<7} {msg}"))
-    stt = DeepgramSTT(cfg.stt_endpoint_ms, vad_events=not args.headphones)
+    stt = DeepgramSTT(cfg.stt_endpoint_ms, vad_events=False)
     mic = MicSource()
     print("Live call. Speak after the greeting. Ctrl+C to hang up."
           + ("" if args.headphones else "  (Speakers: echo guard on. Headphones work better: --headphones)"))
     runner = asyncio.create_task(agent.run())
     try:
-        # local VAD reacts within ~40 ms; Deepgram's own SpeechStarted arrives a network trip later
-        frames = mic.frames()
-        if args.headphones:  # on speakers the VAD would hear the agent's own voice
-            frames = tee_with_vad(frames, agent.events)
-        await stt.run(frames, agent.events)
+        # local VAD: faster than Deepgram's own speech events, and it still works in a noisy room
+        vad = VoiceActivity(hangover_ms=cfg.stt_endpoint_ms)
+        await stt.run(tee_with_vad(mic.frames(), agent.events, vad, stt), agent.events)
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     finally:

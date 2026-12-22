@@ -3,8 +3,10 @@ import asyncio
 import json
 import math
 import random
+import wave
 from array import array
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from websockets.asyncio.client import connect
@@ -19,7 +21,7 @@ from voice_agent.providers.base import BYTES_PER_SECOND, SAMPLE_RATE
 from voice_agent.providers.hedge import HedgedLLM
 from voice_agent.providers.mock import MockTTS
 from voice_agent.turn_taking import PRESETS
-from voice_agent.vad import EnergyDetector, VoiceActivity, WebRTCDetector
+from voice_agent.vad import EnergyDetector, SileroDetector, VoiceActivity
 from voice_agent.web import serve
 
 # ------------------------------------------------------------------ VAD
@@ -48,13 +50,47 @@ def _events(detector, audio: bytes):
     return out
 
 
-@pytest.mark.parametrize("make", [EnergyDetector, WebRTCDetector])
-def test_vad_finds_speech_quickly_and_ends_it(make):
-    try:
-        det = make()
-    except ImportError:
-        pytest.skip("webrtcvad not installed")
-    evs = _events(det, _noise(0.5) + _voiced(0.6) + _noise(0.8))
+def _spoken() -> bytes:
+    """"No wait, Friday instead.", 1.8 s."""
+    with wave.open(str(Path(__file__).parent / "data" / "no_wait.wav")) as w:
+        return w.readframes(w.getnframes())
+
+
+def _room(kind: str, sec: float = 6.0) -> bytes:
+    """Sounds that are not speech: a loud fan, thumps on the desk, key clicks, or cloth on the mic."""
+    rng, out, fan, thump = random.Random(16), array("h"), 0.0, 0.0
+    for i in range(int(sec * SAMPLE_RATE)):
+        t = i / SAMPLE_RATE
+        fan = 0.95 * fan + rng.gauss(0, 270 if kind == "fan" else 36)
+        x = fan
+        if kind == "thumps":
+            thump = 0.93 * thump + 0.07 * rng.gauss(0, 30000)
+            x += thump * math.exp(-(t % 1) / 0.12)
+        elif kind == "keys":
+            x += rng.gauss(0, 5000) * math.exp(-(t % 0.27) / 0.012)
+        elif kind == "rustle" and t % 1 < 0.4:
+            x += rng.gauss(0, 2500) * math.sin(math.pi * (t % 1) / 0.4)
+        out.append(max(-32768, min(32767, int(x))))
+    return out.tobytes()
+
+
+@pytest.mark.parametrize("kind", ["fan", "thumps", "keys", "rustle"])
+def test_vad_ignores_room_noise(kind):
+    assert _events(SileroDetector(), _room(kind)) == []
+
+
+@pytest.mark.parametrize("kind", ["fan", "keys"])
+def test_vad_hears_speech_over_room_noise(kind):
+    room, speech = array("h", _room(kind, 4.0)), array("h", _spoken())
+    for i, s in enumerate(speech, start=SAMPLE_RATE):   # the caller speaks after one second
+        room[i] = max(-32768, min(32767, room[i] + s))
+    evs = _events(SileroDetector(), room.tobytes())
+    assert isinstance(evs[0], SpeechStarted) and 0.9 < evs[0].t < 1.5
+    assert isinstance(evs[-1], SpeechEnded)
+
+
+def test_energy_vad_finds_speech_quickly_and_ends_it():
+    evs = _events(EnergyDetector(), _noise(0.5) + _voiced(0.6) + _noise(0.8))
     assert [type(e) for e in evs] == [SpeechStarted, SpeechEnded]
     assert abs(evs[0].t - 0.5) < 0.06          # onset found within a few frames
     assert 1.05 < evs[1].t < 1.3               # end reported after the hangover
@@ -269,6 +305,45 @@ def test_on_speakers_only_the_callers_words_interrupt(heard, stops, fast_clock):
         return paused, bool(interrupted)
 
     assert asyncio.run(go()) == (False, stops)
+
+
+def test_noisy_room_stops_pausing_after_two_false_alarms(fast_clock):
+    async def go():
+        agent = Agent(llm=FakeLLM("ok", 0), tts=MockTTS(random.Random(16)), sink=NullSink(), cfg=PRESETS["protected"])
+        run = asyncio.create_task(agent.run())
+        await agent.wait_until(lambda: agent.agent_started == 1, 20)
+        paused = []
+        for _ in range(4):
+            await agent.events.put(SpeechStarted(clock.now()))
+            await asyncio.sleep(0.01)
+            paused.append(agent.sink.paused)
+            await agent.events.put(SpeechEnded(clock.now()))
+            await asyncio.sleep(0.05)                    # longer than resume_after_ms at this clock scale
+        await agent.events.put(None)
+        await run
+        return paused
+
+    assert asyncio.run(go()) == [True, True, False, False]
+
+
+def test_a_noise_after_the_turn_does_not_lose_the_answer(fast_clock):
+    async def go():
+        agent = Agent(llm=FakeLLM("ok", 0), tts=MockTTS(random.Random(16)), sink=NullSink(),
+                      cfg=PRESETS["protected"], greet=False)
+        run = asyncio.create_task(agent.run())
+        await _say(agent, "I want a")                    # unfinished, so the agent waits before answering
+        for _ in range(200):
+            if waiting := agent.commit_task is not None:
+                break
+            await asyncio.sleep(0.002)
+        await agent.events.put(SpeechStarted(clock.now()))   # a thump, and no words after it
+        await agent.events.put(SpeechEnded(clock.now()))
+        await agent.wait_until(lambda: agent.agent_finished == 1, 20)
+        await agent.events.put(None)
+        await run
+        return waiting
+
+    assert asyncio.run(go())
 
 
 # ------------------------------------------------------------------ web calls

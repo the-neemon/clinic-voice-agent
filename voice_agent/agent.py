@@ -252,6 +252,8 @@ class Agent:
         self.resume_task: asyncio.Task | None = None
         self.content_since_sound = False
         self.sound_t: float | None = None
+        self.false_pauses = 0        # pauses for a sound that had no words in it
+        self.commit_held = False     # a sound cancelled the pending end of turn
         self._cond = asyncio.Condition()
         self._log = log
         self.greet = greet
@@ -326,16 +328,21 @@ class Agent:
                 # react at once, decide on barge-in when words arrive
                 self.content_since_sound = False
                 self.sound_t = ev.t
-                if self.cfg.interrupt_mode == "pause":
+                if self.cfg.interrupt_mode == "pause" and self.false_pauses < self.cfg.max_false_pauses:
                     self.sink.pause()
                 else:
                     self.sink.duck()
                 # if no real words ever come (cough, door, background voice), carry on
                 self._schedule_resume(self.cfg.false_interrupt_ms / 1000, "false_interruption_recovered")
                 self.metrics.record("react", clock.now() - ev.t)
+            self.commit_held = self.commit_held or self.commit_task is not None
             self._cancel_commit()
         elif isinstance(ev, SpeechEnded):
             self.emit("vad", speaking=False)
+            if self.commit_held and self.commit_task is None:
+                # the sound stopped us from answering: answer after all if no words follow
+                self.commit_task = asyncio.create_task(self._commit_after(self.cfg.sound_without_words_ms / 1000))
+            self.commit_held = False
             if (self.sink.paused or self.sink.ducked) and not has_content(self.buf.text):
                 reason = "resumed_after_backchannel" if self.buf.text else "false_interruption_recovered"
                 self._schedule_resume(self.cfg.resume_after_ms / 1000, reason)
@@ -350,6 +357,7 @@ class Agent:
             if looks_like_echo(ev.text, self.reply.full_text, min_words=2 if ev.final else 1):
                 return
         self.buf.update(ev.text, ev.final)
+        self.commit_held = False
         if ev.words:
             self.last_word_end = ev.words[-1][2]
         self._cancel_commit()
@@ -486,6 +494,7 @@ class Agent:
             self.log("event", f"agent resumes ({reason.replace('_', ' ')})")
             self.emit("resume", reason=reason)
         if self.sink.paused:
+            self.false_pauses += reason == "false_interruption_recovered"
             self.sink.resume()
         if self.sink.ducked:
             self.sink.unduck()

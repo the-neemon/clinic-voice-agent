@@ -107,7 +107,7 @@ async def session(ws) -> None:
     agent = Agent(llm=llm, tts=tts, sink=sink, cfg=cfg, metrics=metrics, today=date.today(),
                   log=lambda who, msg: send({"type": "log", "who": who, "msg": msg}))
     agent.on_event.append(send)
-    vad = VoiceActivity()
+    vad = VoiceActivity(hangover_ms=cfg.stt_endpoint_ms)
     endpointer = BrowserEndpointer(agent, vad, cfg.stt_endpoint_ms)
     audio_q: asyncio.Queue = asyncio.Queue()
 
@@ -139,9 +139,12 @@ async def session(ws) -> None:
         async for msg in ws:
             if isinstance(msg, bytes):
                 for ev in vad.feed(msg):
-                    if isinstance(ev, SpeechEnded) and stt_mode == "browser" and agent.buf.text:
-                        endpointer.poke()
                     await agent.events.put(ev)
+                    if isinstance(ev, SpeechEnded):
+                        if stt:
+                            await stt.finalize()
+                        elif agent.buf.text:
+                            endpointer.poke()
                 if stt:
                     await audio_q.put(msg)
                 continue

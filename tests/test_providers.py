@@ -12,7 +12,8 @@ import pytest
 
 from voice_agent.dialogue import Action
 from voice_agent.events import Endpoint, SpeechStarted, Words
-from voice_agent.providers.deepgram import DeepgramSTT, DeepgramTTS, parse_message
+from voice_agent.providers.base import http_client
+from voice_agent.providers.deepgram import AudioClock, DeepgramSTT, DeepgramTTS, parse_message
 from voice_agent.providers.elevenlabs import ElevenLabsTTS
 from voice_agent.providers.openai_compat import OpenAICompatLLM, parse_sse_line
 
@@ -141,7 +142,9 @@ def test_deepgram_tts_request_shape():
 
 # ----------------------------------------------------------------- Deepgram streaming STT
 def test_parse_deepgram_messages():
-    t0 = 100.0
+    def t0(position):
+        return 100.0 + position
+
     interim = {"type": "Results", "is_final": False, "speech_final": False,
                "channel": {"alternatives": [{"transcript": "kal shaam", "words": [
                    {"word": "kal", "start": 0.5, "end": 0.8}, {"word": "shaam", "start": 0.9, "end": 1.2}]}]}}
@@ -155,6 +158,17 @@ def test_parse_deepgram_messages():
     assert parse_message({"type": "Metadata"}, t0) == []
     empty = {"type": "Results", "speech_final": True, "channel": {"alternatives": [{"transcript": ""}]}}
     assert [type(e) for e in parse_message(empty, t0)] == [Endpoint]
+    finalized = {"type": "Results", "from_finalize": True, "channel": {"alternatives": [{"transcript": ""}]}}
+    assert [e.source for e in parse_message(finalized, t0)] == ["vad"]
+
+
+def test_audio_clock_allows_for_a_microphone_that_stalls():
+    audio, now = AudioClock(), 50.0
+    for i in range(100):                 # 20 ms frames, and a 2 s gap after the 50th
+        now += 0.02 + (2.0 if i == 50 else 0.0)
+        audio.sent(0.02, now)
+    assert audio.time_of(0.5) == pytest.approx(50.5)
+    assert audio.time_of(1.5) == pytest.approx(53.5)
 
 
 def test_deepgram_stt_against_fake_websocket_server():
@@ -225,3 +239,23 @@ def test_deepgram_word_times_allow_for_audio_queued_while_connecting():
 
     # the word ended with the last frame, so just now; it used to come out a second in the future
     assert 0 <= asyncio.run(main()) < 0.3
+
+
+def test_a_dropped_idle_connection_is_retried_once():
+    calls = []
+
+    async def handle(reader, writer):
+        await reader.readuntil(b"\r\n\r\n")
+        calls.append(1)
+        if len(calls) > 1:                       # the first connection closes without an answer
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd")
+            await writer.drain()
+        writer.close()
+
+    async def main():
+        async with await asyncio.start_server(handle, "127.0.0.1", 0) as server:
+            url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+            async with http_client() as client:
+                return (await client.post(url)).content
+
+    assert asyncio.run(main()) == b"abcd" and len(calls) == 2

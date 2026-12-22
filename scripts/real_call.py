@@ -11,8 +11,11 @@ depend on the agent's own bookkeeping. Uses about 200 ElevenLabs characters plus
 import argparse
 import asyncio
 import json
+import math
+import random
 import sys
 import time
+from array import array
 from pathlib import Path
 
 from websockets.asyncio.client import connect
@@ -20,9 +23,8 @@ from websockets.asyncio.client import connect
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from voice_agent.metrics import percentile  # noqa: E402
 from voice_agent.providers import load_dotenv  # noqa: E402
-from voice_agent.providers.base import BYTES_PER_SECOND  # noqa: E402
+from voice_agent.providers.base import BYTES_PER_SECOND, SAMPLE_RATE  # noqa: E402
 from voice_agent.providers.elevenlabs import ElevenLabsTTS  # noqa: E402
-from voice_agent.vad import VoiceActivity  # noqa: E402
 
 FRAME = BYTES_PER_SECOND // 50
 CALLER_VOICE = "JBFqnCBsd6RMkjVDRZzb"  # not the agent's voice
@@ -38,7 +40,29 @@ CALLS = {
 TURNS: list[dict] = []   # the agent's own timing of every turn, to compare with ours
 
 
-async def call(url: str, name: str, audio: dict[str, bytes]) -> list[float]:
+def last_sound(pcm: bytes) -> float:
+    """Seconds until the last audible sample of a clean clip."""
+    samples = array("h", pcm)
+    return max(i for i, s in enumerate(samples) if abs(s) > 300) / SAMPLE_RATE
+
+
+def room_noise(seconds: int = 20) -> array:
+    """A fan plus a thump or key click about every second, looped under the whole call."""
+    rng, out, fan, thump = random.Random(16), array("h"), 0.0, 0.0
+    hits = {int((s + rng.random()) * SAMPLE_RATE): rng.random() < 0.5 for s in range(seconds)}
+    hit_at, low = -SAMPLE_RATE, False
+    for i in range(seconds * SAMPLE_RATE):
+        if i in hits:
+            hit_at, low = i, hits[i]
+        age = (i - hit_at) / SAMPLE_RATE
+        fan = 0.95 * fan + rng.gauss(0, 120)
+        thump = 0.93 * thump + 0.07 * rng.gauss(0, 25000)
+        hit = thump * math.exp(-age / 0.12) if low else rng.gauss(0, 4000) * math.exp(-min(age, 1) / 0.012)
+        out.append(max(-32768, min(32767, int(fan + hit))))
+    return out
+
+
+async def call(url: str, name: str, audio: dict[str, bytes], noise: array | None) -> list[float]:
     print(f"\n=== {name}")
     t0, heard = time.perf_counter(), []
     play_end, reply_start, last_voice = 0.0, 0.0, None   # agent audio still playing / caller's last sound
@@ -73,9 +97,13 @@ async def call(url: str, name: str, audio: dict[str, bytes]) -> list[float]:
 
         async def microphone():
             nonlocal line
-            due = time.perf_counter()
+            due, at = time.perf_counter(), 0
             while True:
                 frame, line = line[:FRAME].ljust(FRAME, b"\x00"), line[FRAME:]
+                if noise:
+                    frame = array("h", (max(-32768, min(32767, s + n)) for s, n in
+                                        zip(array("h", frame), noise[at:at + FRAME // 2]))).tobytes()
+                    at = (at + FRAME // 2) % len(noise)
                 await ws.send(frame)
                 due += 0.02
                 await asyncio.sleep(max(0.0, due - time.perf_counter()))
@@ -94,13 +122,12 @@ async def call(url: str, name: str, audio: dict[str, bytes]) -> list[float]:
                     break
                 await asyncio.sleep(0.02)
             pcm = audio[text]
-            vad = VoiceActivity(warmup_ms=0)
-            vad.feed(pcm, now=len(pcm) / BYTES_PER_SECOND)
+            speech_s = last_sound(pcm)
             say(f"(speaks) {text}")
             line, spoken = pcm, time.perf_counter()
-            await asyncio.sleep(vad.last_voice_t)
+            await asyncio.sleep(speech_s)
             if text != "hmm":                            # a backchannel gets no answer
-                last_voice = spoken + vad.last_voice_t
+                last_voice = spoken + speech_s
         await asyncio.sleep(6)
         for t in tasks:
             t.cancel()
@@ -111,6 +138,7 @@ async def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--calls", default=",".join(CALLS))
     ap.add_argument("--reps", type=int, default=1)
+    ap.add_argument("--noise", action="store_true", help="add a fan, thumps and key clicks to the caller's audio")
     ap.add_argument("--url", default="ws://localhost:8765/ws?stt=deepgram&headphones=1&preset=protected")
     args = ap.parse_args()
     load_dotenv()
@@ -118,10 +146,10 @@ async def main() -> None:
     tts, audio = ElevenLabsTTS(voice_id=CALLER_VOICE), {}
     for text in dict.fromkeys(t for n in names for t, _ in CALLS[n]):
         audio[text] = b"".join([c async for c in tts.stream(text, "en")])
-    heard = []
+    heard, noise = [], room_noise() if args.noise else None
     for _ in range(args.reps):
         for name in names:
-            heard += await call(args.url, name, audio)
+            heard += await call(args.url, name, audio, noise)
     ms = {"heard by the caller": heard,
           "agent: caller stops -> turn ended": [1000 * (t["commit"] - t["speech_end"]) for t in TURNS],
           "agent: turn ended -> answer audio": [1000 * (t["first_audio"] - t["commit"]) for t in TURNS],

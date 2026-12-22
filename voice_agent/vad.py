@@ -4,8 +4,9 @@ Runs on every 20 ms frame, on the laptop, before anything is sent to a server,
 so the agent can react to the caller within a few frames. Deepgram also sends
 SpeechStarted, but only after a network round trip.
 
-WebRTC VAD (the Chrome / WebRTC detector, `webrtcvad-wheels`) is used when
-installed. Otherwise a simple energy detector with an adaptive noise floor.
+It has to tell speech from other sounds, or every tap and rustle would stop the
+agent, so it uses Silero VAD (`pysilero-vad`, no torch). If that is not installed,
+a simple energy detector with an adaptive noise floor, which any noise can set off.
 """
 import math
 from array import array
@@ -43,21 +44,30 @@ class EnergyDetector:
         return speech
 
 
-class WebRTCDetector:
-    name = "webrtc"
+class SileroDetector:
+    """Small neural network trained to tell speech from other sounds (about 0.1 ms per frame)."""
+    name = "silero"
 
-    def __init__(self, aggressiveness: int = 3):  # 3 = most willing to call noise "not speech"
-        import webrtcvad
+    def __init__(self, threshold: float = 0.5):
+        from pysilero_vad import SileroVoiceActivityDetector
 
-        self.vad = webrtcvad.Vad(aggressiveness)
+        self.vad = SileroVoiceActivityDetector()
+        self.chunk = self.vad.chunk_bytes()  # it wants 32 ms at a time, we get 20 ms
+        self.threshold = threshold
+        self.buf = b""
+        self.speech = False
 
     def is_speech(self, frame: bytes) -> bool:
-        return self.vad.is_speech(frame, SAMPLE_RATE)
+        self.buf += frame
+        while len(self.buf) >= self.chunk:
+            self.speech = self.vad(self.buf[:self.chunk]) >= self.threshold
+            self.buf = self.buf[self.chunk:]
+        return self.speech
 
 
 def make_detector():
     try:
-        return WebRTCDetector()
+        return SileroDetector()
     except ImportError:
         return EnergyDetector()
 
@@ -65,12 +75,12 @@ def make_detector():
 class VoiceActivity:
     """Turns per-frame speech flags into SpeechStarted / SpeechEnded events.
 
-    Start: `start_frames` speech frames in a row (40 ms), so a click does not count.
+    Start: `start_frames` speech frames in a row (60 ms), so a click does not count.
     End: `hangover_ms` of non-speech, so the gap between two words does not count.
     The first `warmup_ms` only train the detector: both detectors misfire while they adapt.
     """
 
-    def __init__(self, detector=None, start_frames: int = 2, hangover_ms: int = 200, warmup_ms: int = 200):
+    def __init__(self, detector=None, start_frames: int = 3, hangover_ms: int = 200, warmup_ms: int = 200):
         self.detector = detector or make_detector()
         self.start_frames = start_frames
         self.hangover = hangover_ms // FRAME_MS
@@ -112,10 +122,11 @@ class VoiceActivity:
         return events
 
 
-async def tee_with_vad(frames, events_queue, vad: VoiceActivity | None = None):
-    """Pass audio frames through unchanged while pushing VAD events to the agent."""
-    vad = vad or VoiceActivity()
+async def tee_with_vad(frames, events_queue, vad: VoiceActivity, stt):
+    """Pass audio frames through unchanged. VAD events go to the agent, ends of speech to the STT too."""
     async for frame in frames:
         for ev in vad.feed(frame):
             await events_queue.put(ev)
+            if isinstance(ev, SpeechEnded):
+                await stt.finalize()
         yield frame

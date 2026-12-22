@@ -7,7 +7,7 @@ import os
 
 import httpx
 
-from .base import SAMPLE_RATE, ProviderError, even_bytes
+from .base import SAMPLE_RATE, ProviderError, even_bytes, http_client
 
 BASE_URL = "https://api.elevenlabs.io"
 DEFAULT_VOICE = "EXAVITQu4vr4xnSDxMaL"  # Sarah, a premade voice: the free tier refuses library voices
@@ -24,7 +24,7 @@ class ElevenLabsTTS:
         self.voice = voice_id or os.environ.get("ELEVENLABS_VOICE_ID", DEFAULT_VOICE)
         self.model = model or os.environ.get("ELEVENLABS_MODEL", "eleven_flash_v2_5")
         self.base = base_url.rstrip("/")
-        self.client = client or httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0))
+        self.client = client or http_client()
 
     async def warmup(self) -> None:
         try:

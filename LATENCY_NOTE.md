@@ -81,5 +81,5 @@ thinking is worse for them than a slower reply.
 
 Backchannel handling stays too. Indian callers say "haan" and "accha" often. Stopping for
 good on each one would make the agent sound jumpy. With headphones the agent pauses about
-60 ms after any sound and resumes if the sound was "haan" or a cough. A real interruption
+100 ms after the caller starts to speak and resumes if the sound was "haan" or a cough. A real interruption
 feels immediate even though the decision to stop waits for the first word.

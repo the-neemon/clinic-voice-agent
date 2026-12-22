@@ -1,4 +1,2 @@
 # only for `live` and `chat --speak`; needs PortAudio (macOS: brew install portaudio, Ubuntu: apt install libportaudio2)
 sounddevice>=0.4
-# WebRTC voice activity detection for `live` and `web`; without it an energy detector is used
-webrtcvad-wheels>=2.0

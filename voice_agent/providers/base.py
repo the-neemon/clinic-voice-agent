@@ -9,6 +9,8 @@ provider here closes its HTTP stream or socket in a `finally` / context manager.
 """
 from typing import AsyncIterator, Protocol
 
+import httpx
+
 from ..dialogue import Action
 
 SAMPLE_RATE = 16000
@@ -17,6 +19,23 @@ BYTES_PER_SECOND = SAMPLE_RATE * 2
 
 class ProviderError(RuntimeError):
     pass
+
+
+class RetryTransport(httpx.AsyncHTTPTransport):
+    """Send a request again, once, if the connection dies before any response.
+
+    Servers close idle connections without notice, and between turns ours are idle.
+    """
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        try:
+            return await super().handle_async_request(request)
+        except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError):
+            return await super().handle_async_request(request)
+
+
+def http_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=RetryTransport(), timeout=httpx.Timeout(20.0, connect=5.0))
 
 
 class LLM(Protocol):

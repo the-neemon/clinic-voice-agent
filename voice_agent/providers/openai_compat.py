@@ -9,7 +9,7 @@ import os
 import httpx
 
 from ..dialogue import SYSTEM_PROMPT, Action
-from .base import ProviderError
+from .base import ProviderError, http_client
 
 # name: (base url, env var holding the key, default model, name of the max-tokens field)
 PRESETS = {
@@ -41,7 +41,7 @@ class OpenAICompatLLM:
         if not self.key:
             raise ProviderError(f"{preset}: set {key_env}")
         # one pooled client, so the TLS connection is reused across turns
-        self.client = client or httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=5.0))
+        self.client = client or http_client()
 
     def _headers(self) -> dict:
         return {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json"}
